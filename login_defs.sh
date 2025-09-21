@@ -1,3 +1,5 @@
+#!/bin/bash
+
 sed -i "/PASS_MAX_DAYS/d" /etc/login.defs
 echo "PASS_MAX_DAYS 80" >> /etc/login.defs
 sed -i "/PASS_MIN_DAYS/d" /etc/login.defs
