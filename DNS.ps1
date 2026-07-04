@@ -1,5 +1,3 @@
-#DNS Script - Thanks Adhvay
-
 # Set the maximum limit for address answers
 dnscmd /config /addressanswerlimit 28
 # Disable secondary server binding
