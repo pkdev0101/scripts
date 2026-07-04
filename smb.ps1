@@ -54,6 +54,15 @@ Set-SmbClientConfiguration -RequireSecuritySignature $true -Force
 Set-SmbClientConfiguration -EncryptionCiphers "AES_128_GCM,AES_256_GCM,AES_128_CCM,AES_256_CCM" -Force
 Set-SmbClientConfiguration -ForceSMBEncryptionOverQuic $true -Force
 
+# Registry backup lines for scoring checks
+reg add "HKLM\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters" /v AllowInsecureGuestAuth /t REG_DWORD /d 0 /f
+reg add "HKLM\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters" /v RequireSecuritySignature /t REG_DWORD /d 1 /f
+reg add "HKLM\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters" /v EnableSecuritySignature /t REG_DWORD /d 1 /f
+reg add "HKLM\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters" /v RequireSecuritySignature /t REG_DWORD /d 1 /f
+reg add "HKLM\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters" /v EnableSecuritySignature /t REG_DWORD /d 1 /f
+reg add "HKLM\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters" /v SMB1 /t REG_DWORD /d 0 /f
+reg add "HKLM\SYSTEM\CurrentControlSet\Services\mrxsmb10" /v Start /t REG_DWORD /d 4 /f
+
 # Encrypt all existing non-admin SMB shares
 $shares = Get-SmbShare | Where-Object {
     $_.Name -notin @("ADMIN$", "C$", "IPC$")
@@ -84,3 +93,8 @@ Get-SmbClientConfiguration | Select-Object `
     EnableSecuritySignature, `
     RequireSecuritySignature, `
     EncryptionCiphers
+
+Write-Host "`nSMB registry scoring checks:" -ForegroundColor Cyan
+reg query "HKLM\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters" /v AllowInsecureGuestAuth
+reg query "HKLM\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters" /v RequireSecuritySignature
+reg query "HKLM\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters" /v RequireSecuritySignature
