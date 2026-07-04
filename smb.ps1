@@ -10,7 +10,7 @@ Set-SmbServerConfiguration -ServerHidden $true -AnnounceServer $false -Force
 Set-SmbServerConfiguration -EnableSMB1Protocol $false -Force
 Set-SmbServerConfiguration -EnableSMB2Protocol $true -Force
 
-# Require SMB signing and enable encryption
+# Require SMB signing and encryption
 Set-SmbServerConfiguration -RequireSecuritySignature $true -Force
 Set-SmbServerConfiguration -EnableSecuritySignature $true -Force
 Set-SmbServerConfiguration -EncryptData $true -Force
@@ -22,7 +22,7 @@ Set-SmbServerConfiguration -AutoShareServer $false -AutoShareWorkstation $false 
 # Set SMB encryption ciphers
 Set-SmbServerConfiguration -EncryptionCiphers "AES_128_GCM,AES_256_GCM,AES_128_CCM,AES_256_CCM" -Force
 
-# Disable SMB over QUIC if supported
+# Disable SMB over QUIC on server
 Set-SmbServerConfiguration -EnableSMBQUIC $false -Force
 
 # Other server hardening
@@ -36,7 +36,6 @@ Set-SmbServerConfiguration -MaxSessionPerConnection 32 -Force
 Set-SmbServerConfiguration -MaxThreadsPerQueue 64 -Force
 Set-SmbServerConfiguration -MaxWorkItems 512 -Force
 Set-SmbServerConfiguration -OplockBreakWait 35 -Force
-Set-SmbServerConfiguration -UseOpportunisticLocking $true -Force
 Set-SmbServerConfiguration -EnableLeasing $true -Force
 Set-SmbServerConfiguration -EnableMultiChannel $true -Force
 Set-SmbServerConfiguration -EnableStrictNameChecking $true -Force
@@ -52,12 +51,10 @@ Set-SmbServerConfiguration -SmbServerNameHardeningLevel 2 -Force
 Set-SmbClientConfiguration -EnableInsecureGuestLogons $false -Force
 Set-SmbClientConfiguration -EnableSecuritySignature $true -Force
 Set-SmbClientConfiguration -RequireSecuritySignature $true -Force
-Set-SmbClientConfiguration -RequireEncryption $true -Force
 Set-SmbClientConfiguration -EncryptionCiphers "AES_128_GCM,AES_256_GCM,AES_128_CCM,AES_256_CCM" -Force
-Set-SmbClientConfiguration -EnableSMBQUIC $false -Force
 Set-SmbClientConfiguration -ForceSMBEncryptionOverQuic $true -Force
 
-# Encrypt all existing SMB shares
+# Encrypt all existing non-admin SMB shares
 $shares = Get-SmbShare | Where-Object {
     $_.Name -notin @("ADMIN$", "C$", "IPC$")
 }
@@ -86,6 +83,4 @@ Get-SmbClientConfiguration | Select-Object `
     EnableInsecureGuestLogons, `
     EnableSecuritySignature, `
     RequireSecuritySignature, `
-    RequireEncryption, `
-    EnableSMBQUIC, `
     EncryptionCiphers
