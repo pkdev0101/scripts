@@ -34,12 +34,6 @@ $PrivilegedGroups = @(
     "DnsAdmins"
 )
 
-# Nested groups that are normally expected in some privileged groups
-$ProtectedNestedGroups = @(
-    "Domain Admins",
-    "Enterprise Admins"
-)
-
 # Get script folder
 $ScriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { Get-Location }
 
@@ -65,7 +59,6 @@ $authorizedADAdmins = Get-Content $AdminsFile |
     Where-Object { $_.Trim() -ne "" } |
     ForEach-Object { $_.Trim() }
 
-# Full authorized list
 $authorizedAccounts = @($authorizedADUsers + $authorizedADAdmins + $BuiltInAccounts) |
     Select-Object -Unique
 
@@ -166,7 +159,7 @@ foreach ($user in $authorizedAccountsToHarden) {
                 -AllowReversiblePasswordEncryption $false `
                 -ChangePasswordAtLogon $false
 
-            # Kerberos pre-authentication required
+            # Require Kerberos pre-authentication
             Set-ADAccountControl -Identity $user -DoesNotRequirePreAuth $false
 
             # Delegation hardening
@@ -174,7 +167,7 @@ foreach ($user in $authorizedAccountsToHarden) {
             Set-ADAccountControl -Identity $user -TrustedToAuthForDelegation $false
             Set-ADAccountControl -Identity $user -AccountNotDelegated $true
 
-            # Make sure account is enabled
+            # Enable account
             Enable-ADAccount -Identity $user
 
             Write-Host "Hardened account: $user" -ForegroundColor Green
@@ -280,6 +273,79 @@ foreach ($admin in $authorizedADAdmins) {
 }
 
 # =========================
+# ADMINSDHOLDER / ADMINCOUNT HARDENING
+# =========================
+
+Write-Host "`nFixing adminCount settings..." -ForegroundColor Cyan
+
+# Authorized admins should have adminCount=1
+foreach ($admin in $authorizedADAdmins) {
+    if (Get-ADUser -Identity $admin -ErrorAction SilentlyContinue) {
+        try {
+            Set-ADUser -Identity $admin -Replace @{adminCount = 1}
+            Write-Host "Set adminCount=1 for authorized admin: $admin" -ForegroundColor Green
+        } catch {
+            Write-Host "Failed to set adminCount for $admin -- $($_.Exception.Message)" -ForegroundColor Yellow
+        }
+    }
+}
+
+# Non-admin users should not have adminCount=1
+$adminCountUsers = Get-ADUser -Filter * -Properties adminCount, SamAccountName |
+    Where-Object {
+        $_.adminCount -eq 1 -and
+        $_.SamAccountName -notin $authorizedADAdmins -and
+        $_.SamAccountName -notin $BuiltInAccounts
+    }
+
+foreach ($user in $adminCountUsers) {
+    $confirm = Read-Host -Prompt "User $($user.SamAccountName) has unauthorized adminCount=1. Clear it? [y/n]"
+
+    if ($confirm -eq "y" -or $confirm -eq "yes") {
+        try {
+            Set-ADUser -Identity $user.SamAccountName -Clear adminCount
+            Write-Host "Cleared adminCount for $($user.SamAccountName)" -ForegroundColor Green
+        } catch {
+            Write-Host "Failed to clear adminCount for $($user.SamAccountName) -- $($_.Exception.Message)" -ForegroundColor Red
+        }
+    } else {
+        Write-Host "Skipped clearing adminCount for $($user.SamAccountName)" -ForegroundColor Yellow
+    }
+}
+
+# =========================
+# FIX KERBEROASTABLE PRIVILEGED USERS
+# =========================
+
+Write-Host "`nChecking privileged users for Service Principal Names..." -ForegroundColor Cyan
+
+foreach ($groupName in $PrivilegedGroups) {
+    if (Get-ADGroup -Identity $groupName -ErrorAction SilentlyContinue) {
+        $members = Get-ADGroupMember -Identity $groupName -Recursive -ErrorAction SilentlyContinue |
+            Where-Object { $_.objectClass -eq "user" }
+
+        foreach ($member in $members) {
+            try {
+                $user = Get-ADUser -Identity $member.DistinguishedName -Properties SamAccountName, ServicePrincipalName
+
+                if ($user.ServicePrincipalName) {
+                    $confirm = Read-Host -Prompt "Privileged user $($user.SamAccountName) has SPNs. Clear ServicePrincipalName? [y/n]"
+
+                    if ($confirm -eq "y" -or $confirm -eq "yes") {
+                        Set-ADUser -Identity $user.SamAccountName -Clear ServicePrincipalName
+                        Write-Host "Cleared SPNs for privileged user: $($user.SamAccountName)" -ForegroundColor Green
+                    } else {
+                        Write-Host "Skipped clearing SPNs for $($user.SamAccountName)" -ForegroundColor Yellow
+                    }
+                }
+            } catch {
+                Write-Host "Failed checking SPNs in $groupName -- $($_.Exception.Message)" -ForegroundColor Yellow
+            }
+        }
+    }
+}
+
+# =========================
 # REMOVE DIRECTORY REPLICATION RIGHTS FROM NORMAL USERS/GROUPS
 # =========================
 
@@ -360,6 +426,69 @@ try {
 }
 
 # =========================
+# REMOVE GPO EDIT RIGHTS FROM NON-ADMINS
+# =========================
+
+Write-Host "`nChecking Default Domain Policy GPO permissions..." -ForegroundColor Cyan
+
+Import-Module GroupPolicy -ErrorAction SilentlyContinue
+
+$AllowedGpoEditors = @(
+    "Domain Admins",
+    "Enterprise Admins",
+    "SYSTEM",
+    "Administrators"
+)
+
+try {
+    $gpoName = "Default Domain Policy"
+    $gpoPerms = Get-GPPermission -Name $gpoName -All -ErrorAction Stop
+
+    foreach ($perm in $gpoPerms) {
+        $trusteeName = $perm.Trustee.Name
+        $permission = $perm.Permission
+
+        $hasEditRights = $permission -in @(
+            "GpoEdit",
+            "GpoEditDeleteModifySecurity",
+            "GpoCustom"
+        )
+
+        $isAllowedEditor = $trusteeName -in $AllowedGpoEditors
+
+        if ($hasEditRights -and -not $isAllowedEditor) {
+            $confirm = Read-Host -Prompt "$trusteeName has edit rights on Default Domain Policy. Remove GPO edit rights? [y/n]"
+
+            if ($confirm -eq "y" -or $confirm -eq "yes") {
+                try {
+                    $targetType = "Group"
+
+                    if ($perm.Trustee.SidType -eq "User") {
+                        $targetType = "User"
+                    } elseif ($perm.Trustee.SidType -eq "Computer") {
+                        $targetType = "Computer"
+                    }
+
+                    Set-GPPermission `
+                        -Name $gpoName `
+                        -TargetName $trusteeName `
+                        -TargetType $targetType `
+                        -PermissionLevel None
+
+                    Write-Host "Removed GPO edit rights from $trusteeName" -ForegroundColor Green
+                } catch {
+                    Write-Host "Failed to remove GPO rights from $trusteeName -- $($_.Exception.Message)" -ForegroundColor Red
+                }
+            } else {
+                Write-Host "Skipped removing GPO rights from $trusteeName" -ForegroundColor Yellow
+            }
+        }
+    }
+} catch {
+    Write-Host "Could not check GPO permissions. GroupPolicy module may be missing. $($_.Exception.Message)" -ForegroundColor Yellow
+}
+
+# =========================
 # CLEAR MANAGEDBY FROM GROUPS
 # =========================
 
@@ -396,8 +525,8 @@ try {
 # =========================
 
 Write-Host "`nFinal AD users:" -ForegroundColor Cyan
-Get-ADUser -Filter * -Properties DoesNotRequirePreAuth, TrustedForDelegation, TrustedToAuthForDelegation, AccountNotDelegated, PasswordNeverExpires |
-    Select-Object Name, SamAccountName, Enabled, PasswordNeverExpires, DoesNotRequirePreAuth, TrustedForDelegation, TrustedToAuthForDelegation, AccountNotDelegated
+Get-ADUser -Filter * -Properties DoesNotRequirePreAuth, TrustedForDelegation, TrustedToAuthForDelegation, AccountNotDelegated, PasswordNeverExpires, adminCount, ServicePrincipalName |
+    Select-Object Name, SamAccountName, Enabled, PasswordNeverExpires, DoesNotRequirePreAuth, TrustedForDelegation, TrustedToAuthForDelegation, AccountNotDelegated, adminCount, ServicePrincipalName
 
 Write-Host "`nFinal Domain Admins:" -ForegroundColor Cyan
 Get-ADGroupMember -Identity "Domain Admins" |
