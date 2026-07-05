@@ -34,6 +34,12 @@ $PrivilegedGroups = @(
     "DnsAdmins"
 )
 
+# Nested groups that are normally expected in some privileged groups
+$ProtectedNestedGroups = @(
+    "Domain Admins",
+    "Enterprise Admins"
+)
+
 # Get script folder
 $ScriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { Get-Location }
 
@@ -65,6 +71,10 @@ $authorizedAccounts = @($authorizedADUsers + $authorizedADAdmins + $BuiltInAccou
 
 $authorizedAccountsToHarden = @($authorizedADUsers + $authorizedADAdmins) |
     Select-Object -Unique
+
+$Domain = Get-ADDomain
+$DomainNetBIOS = $Domain.NetBIOSName
+$DomainDN = $Domain.DistinguishedName
 
 # =========================
 # GET CURRENT AD USERS
@@ -188,22 +198,43 @@ foreach ($groupName in $PrivilegedGroups) {
     if ($group) {
         Write-Host "`nChecking group: $groupName" -ForegroundColor Cyan
 
-        $members = Get-ADGroupMember -Identity $groupName -ErrorAction SilentlyContinue |
-            Where-Object { $_.objectClass -eq "user" }
+        $members = Get-ADGroupMember -Identity $groupName -ErrorAction SilentlyContinue
 
         foreach ($member in $members) {
             try {
-                $sam = (Get-ADUser $member.DistinguishedName -Properties SamAccountName).SamAccountName
+                if ($member.objectClass -eq "user") {
+                    $sam = (Get-ADUser $member.DistinguishedName -Properties SamAccountName).SamAccountName
 
-                # Only users in Admins.txt or built-in protected accounts should stay in privileged groups
-                if ($sam -notin $authorizedADAdmins -and $sam -notin $BuiltInAccounts) {
-                    $confirm = Read-Host -Prompt "Unauthorized privileged user $sam found in $groupName. Remove? [y/n]"
+                    # Only Admins.txt users or protected built-ins should stay in privileged groups
+                    if ($sam -notin $authorizedADAdmins -and $sam -notin $BuiltInAccounts) {
+                        $confirm = Read-Host -Prompt "Unauthorized privileged user $sam found in $groupName. Remove? [y/n]"
 
-                    if ($confirm -eq "y" -or $confirm -eq "yes") {
-                        Remove-ADGroupMember -Identity $groupName -Members $sam -Confirm:$false
-                        Write-Host "Removed $sam from $groupName" -ForegroundColor Green
-                    } else {
-                        Write-Host "Skipped removing $sam from $groupName" -ForegroundColor Yellow
+                        if ($confirm -eq "y" -or $confirm -eq "yes") {
+                            Remove-ADGroupMember -Identity $groupName -Members $member.DistinguishedName -Confirm:$false
+                            Write-Host "Removed $sam from $groupName" -ForegroundColor Green
+                        } else {
+                            Write-Host "Skipped removing $sam from $groupName" -ForegroundColor Yellow
+                        }
+                    }
+                }
+
+                if ($member.objectClass -eq "group") {
+                    # Remove indirect Domain Admin membership from nested groups
+                    if ($groupName -eq "Domain Admins") {
+                        $confirmNested = Read-Host -Prompt "Nested group $($member.Name) found in Domain Admins. Remove it? [y/n]"
+
+                        if ($confirmNested -eq "y" -or $confirmNested -eq "yes") {
+                            Remove-ADGroupMember -Identity "Domain Admins" -Members $member.DistinguishedName -Confirm:$false
+                            Write-Host "Removed nested group $($member.Name) from Domain Admins" -ForegroundColor Green
+
+                            $confirmDeleteGroup = Read-Host -Prompt "Delete nested group $($member.Name) too? [y/n]"
+                            if ($confirmDeleteGroup -eq "y" -or $confirmDeleteGroup -eq "yes") {
+                                Remove-ADGroup -Identity $member.DistinguishedName -Confirm:$false
+                                Write-Host "Deleted group $($member.Name)" -ForegroundColor Green
+                            }
+                        } else {
+                            Write-Host "Skipped nested group $($member.Name)" -ForegroundColor Yellow
+                        }
                     }
                 }
             } catch {
@@ -249,6 +280,86 @@ foreach ($admin in $authorizedADAdmins) {
 }
 
 # =========================
+# REMOVE DIRECTORY REPLICATION RIGHTS FROM NORMAL USERS/GROUPS
+# =========================
+
+Write-Host "`nChecking for unsafe Directory Replication rights..." -ForegroundColor Cyan
+
+try {
+    $RootDSE = Get-ADRootDSE
+    $ConfigNC = $RootDSE.configurationNamingContext
+    $ExtendedRightsBase = "CN=Extended-Rights,$ConfigNC"
+
+    $ReplicationRightObjects = Get-ADObject `
+        -SearchBase $ExtendedRightsBase `
+        -LDAPFilter "(|(displayName=Replicating Directory Changes)(displayName=Replicating Directory Changes All)(displayName=Replicating Directory Changes In Filtered Set))" `
+        -Properties displayName, rightsGuid
+
+    $ReplicationRightGuids = @{}
+
+    foreach ($right in $ReplicationRightObjects) {
+        $guidText = ([Guid]$right.rightsGuid).Guid.ToLower()
+        $ReplicationRightGuids[$guidText] = $right.displayName
+    }
+
+    $AllowedReplicationPrincipals = @(
+        "NT AUTHORITY\SYSTEM",
+        "BUILTIN\Administrators",
+        "$DomainNetBIOS\Domain Admins",
+        "$DomainNetBIOS\Enterprise Admins",
+        "$DomainNetBIOS\Domain Controllers",
+        "$DomainNetBIOS\Enterprise Domain Controllers",
+        "ENTERPRISE DOMAIN CONTROLLERS"
+    )
+
+    $DomainAclPath = "AD:\$DomainDN"
+    $acl = Get-Acl -Path $DomainAclPath
+
+    $rulesToRemove = @()
+
+    foreach ($rule in $acl.Access) {
+        $objectTypeGuid = $rule.ObjectType.Guid.ToLower()
+        $identity = $rule.IdentityReference.Value
+
+        $hasReplicationRight = $ReplicationRightGuids.ContainsKey($objectTypeGuid)
+        $isExtendedRight = ($rule.ActiveDirectoryRights -band [System.DirectoryServices.ActiveDirectoryRights]::ExtendedRight)
+        $isAllowed = $identity -in $AllowedReplicationPrincipals
+
+        if ($hasReplicationRight -and $isExtendedRight -and -not $isAllowed) {
+            $rulesToRemove += $rule
+        }
+    }
+
+    if ($rulesToRemove.Count -eq 0) {
+        Write-Host "No unsafe Directory Replication rights found." -ForegroundColor Green
+    } else {
+        $aclChanged = $false
+
+        foreach ($rule in $rulesToRemove) {
+            $rightName = $ReplicationRightGuids[$rule.ObjectType.Guid.ToLower()]
+            $identity = $rule.IdentityReference.Value
+
+            $confirm = Read-Host -Prompt "Remove '$rightName' replication right from '$identity'? [y/n]"
+
+            if ($confirm -eq "y" -or $confirm -eq "yes") {
+                $acl.RemoveAccessRuleSpecific($rule)
+                $aclChanged = $true
+                Write-Host "Removed $rightName from $identity" -ForegroundColor Green
+            } else {
+                Write-Host "Skipped $identity" -ForegroundColor Yellow
+            }
+        }
+
+        if ($aclChanged) {
+            Set-Acl -Path $DomainAclPath -AclObject $acl
+            Write-Host "Updated domain ACL replication rights." -ForegroundColor Green
+        }
+    }
+} catch {
+    Write-Host "Failed to check/remove Directory Replication rights -- $($_.Exception.Message)" -ForegroundColor Red
+}
+
+# =========================
 # CLEAR MANAGEDBY FROM GROUPS
 # =========================
 
@@ -285,8 +396,8 @@ try {
 # =========================
 
 Write-Host "`nFinal AD users:" -ForegroundColor Cyan
-Get-ADUser -Filter * -Properties DoesNotRequirePreAuth, TrustedForDelegation, TrustedToAuthForDelegation, AccountNotDelegated |
-    Select-Object Name, SamAccountName, Enabled, DoesNotRequirePreAuth, TrustedForDelegation, TrustedToAuthForDelegation, AccountNotDelegated
+Get-ADUser -Filter * -Properties DoesNotRequirePreAuth, TrustedForDelegation, TrustedToAuthForDelegation, AccountNotDelegated, PasswordNeverExpires |
+    Select-Object Name, SamAccountName, Enabled, PasswordNeverExpires, DoesNotRequirePreAuth, TrustedForDelegation, TrustedToAuthForDelegation, AccountNotDelegated
 
 Write-Host "`nFinal Domain Admins:" -ForegroundColor Cyan
 Get-ADGroupMember -Identity "Domain Admins" |
@@ -295,7 +406,7 @@ Get-ADGroupMember -Identity "Domain Admins" |
 Write-Host "`nPrivileged group check:" -ForegroundColor Cyan
 foreach ($groupName in $PrivilegedGroups) {
     if (Get-ADGroup -Identity $groupName -ErrorAction SilentlyContinue) {
-        Write-Host "`n$groupName:" -ForegroundColor Cyan
+        Write-Host "`n${groupName}:" -ForegroundColor Cyan
         Get-ADGroupMember -Identity $groupName -ErrorAction SilentlyContinue |
             Select-Object Name, SamAccountName, objectClass
     }
