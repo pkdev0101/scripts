@@ -1,145 +1,312 @@
-#Import Active Directory
+# ad-users.ps1
+# Run PowerShell as Administrator on the Domain Controller
+# Requires Users.txt and Admins.txt in the same folder as this script
+
 Import-Module ActiveDirectory
 
+Write-Host "Starting AD user/admin cleanup and hardening..." -ForegroundColor Cyan
 
-##USER CONFIG
-#Get all the AD Users on the System
-$ADUsers = (Get-ADUser -Filter * | Select-Object "Name").Name | Where-Object {!($_ -in @("Administrator","Guest","DefaultAccount", "WDAGUtilityAccount", "krbtgt"))}
-#Get all the Authorized Users
-$authorizedADUsers = Get-Content Users.txt
-#Get all the Authorized Admins
-$authorizedADAdmins = Get-Content Admins.txt 
-#Remove Users from the other groups
-$OtherGroups = (Get-ADGroup -Filter * | Where-Object { $_.Name -notin 'DnsAdmins', 'Domain Admins', 'Domain Users' } | Select-Object Name).Name
+# =========================
+# SETTINGS
+# =========================
 
-#Filter and Remove Users
-foreach ($user in $ADUsers){
-    # Is the user authorized?
-    if ($user -notin $authorizedADUsers){
-        # No, try to remove them. Ask for confirmation first
-        $confirm = read-host -Prompt "Removing $user. Continue? [y/n]"
+$DefaultPassword = "CyberPatriot1!"
 
+# Built-in accounts we should not delete
+$BuiltInAccounts = @(
+    "Administrator",
+    "Guest",
+    "DefaultAccount",
+    "WDAGUtilityAccount",
+    "krbtgt"
+)
 
-        # If the user wants to delete the user, remove them from the system
+# Privileged groups to check
+$PrivilegedGroups = @(
+    "Domain Admins",
+    "Enterprise Admins",
+    "Schema Admins",
+    "Administrators",
+    "Account Operators",
+    "Server Operators",
+    "Backup Operators",
+    "Print Operators",
+    "DnsAdmins"
+)
+
+# Get script folder
+$ScriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { Get-Location }
+
+$UsersFile = Join-Path $ScriptDir "Users.txt"
+$AdminsFile = Join-Path $ScriptDir "Admins.txt"
+
+if (!(Test-Path $UsersFile)) {
+    Write-Host "ERROR: Users.txt not found in $ScriptDir" -ForegroundColor Red
+    exit
+}
+
+if (!(Test-Path $AdminsFile)) {
+    Write-Host "ERROR: Admins.txt not found in $ScriptDir" -ForegroundColor Red
+    exit
+}
+
+# Read authorized users/admins
+$authorizedADUsers = Get-Content $UsersFile |
+    Where-Object { $_.Trim() -ne "" } |
+    ForEach-Object { $_.Trim() }
+
+$authorizedADAdmins = Get-Content $AdminsFile |
+    Where-Object { $_.Trim() -ne "" } |
+    ForEach-Object { $_.Trim() }
+
+# Full authorized list
+$authorizedAccounts = @($authorizedADUsers + $authorizedADAdmins + $BuiltInAccounts) |
+    Select-Object -Unique
+
+$authorizedAccountsToHarden = @($authorizedADUsers + $authorizedADAdmins) |
+    Select-Object -Unique
+
+# =========================
+# GET CURRENT AD USERS
+# =========================
+
+$ADUsers = Get-ADUser -Filter * -Properties SamAccountName |
+    Select-Object -ExpandProperty SamAccountName
+
+# =========================
+# REMOVE UNAUTHORIZED USERS
+# =========================
+
+Write-Host "`nChecking for unauthorized AD users..." -ForegroundColor Cyan
+
+foreach ($user in $ADUsers) {
+    if ($user -notin $authorizedAccounts) {
+        $confirm = Read-Host -Prompt "Unauthorized AD user found: $user. Delete this user? [y/n]"
+
         if ($confirm -eq "y" -or $confirm -eq "yes") {
-            Remove-ADUser $user
+            try {
+                Remove-ADUser -Identity $user -Confirm:$false
+                Write-Host "Deleted user: $user" -ForegroundColor Green
+            } catch {
+                Write-Host "Failed to delete $user -- $($_.Exception.Message)" -ForegroundColor Red
+            }
         } else {
-            Write-host "Doing nothing."
+            Write-Host "Skipped deleting $user" -ForegroundColor Yellow
         }
     }
 }
 
-#Filter and Add users
-foreach ($user in $authorizedADUsers){
-    # Is the user on the system?
-    if ($user -notin $ADUsers){
-        # No, try to add them. Ask for confirmation first
-        $confirm = read-host -Prompt "Adding $user. Continue? [y/n]"
+# Refresh AD user list
+$ADUsers = Get-ADUser -Filter * -Properties SamAccountName |
+    Select-Object -ExpandProperty SamAccountName
 
+# =========================
+# ADD MISSING AUTHORIZED USERS / ADMINS
+# =========================
 
-        # If the user wants to add the user, create the new user
+Write-Host "`nChecking for missing authorized users/admins..." -ForegroundColor Cyan
+
+foreach ($user in $authorizedAccountsToHarden) {
+    if ($user -notin $ADUsers) {
+        $confirm = Read-Host -Prompt "Authorized account missing: $user. Create this user? [y/n]"
+
         if ($confirm -eq "y" -or $confirm -eq "yes") {
-            New-ADUser $user
+            try {
+                New-ADUser `
+                    -Name $user `
+                    -SamAccountName $user `
+                    -AccountPassword (ConvertTo-SecureString -AsPlainText $DefaultPassword -Force) `
+                    -Enabled $true `
+                    -ChangePasswordAtLogon $false
+
+                Write-Host "Created user: $user" -ForegroundColor Green
+            } catch {
+                Write-Host "Failed to create $user -- $($_.Exception.Message)" -ForegroundColor Red
+            }
         } else {
-            Write-host "Doing nothing."
-        }
-   
-    }
-    Set-ADAccountPassword -Identity $user -NewPassword (ConvertTo-SecureString -AsPlainText "CyberPatriot1!" -Force) -Reset
-    Set-ADUser -Identity $user -PasswordNeverExpires $false -PasswordNotRequired $false -AllowReversiblePasswordEncryption $false
-    #ASREPROASTING PREVENTION
-    Set-ADAccountControl $user -DoesNotRequirePreAuth 0
-    Set-ADAccountControl -Identity $user -TrustedForDelegation $true
-    #KERBEROS PREAUTHENTICATION
-    Set-ADUser -Identity $user -UserCannotChangePassword $true
-    #Account Not Delegated
-    Set-ADAccountControl -Identity $user -AccountNotDelegated $true
-    <# Clear personal information
-    Set-ADUser -Identity $user -Clear EmailAddress
-    Set-ADUser -Identity $user -Clear streetAddress
-    Set-ADUser -Identity $user -Clear city
-    Set-ADUser -Identity $user -Clear state
-    Set-ADUser -Identity $user -Clear postalCode
-    Set-ADUser -Identity $user -Clear country
-    Set-ADUser -Identity $user -Clear homePhone
-    Set-ADUser -Identity $user -Clear mobile
-    Set-ADUser -Identity $user -Clear telephoneNumber
-    Set-ADUser -Identity $user -Clear fax
-    Set-ADUser -Identity $user -Clear title
-    Set-ADUser -Identity $user -Clear department
-    Set-ADUser -Identity $user -Clear company
-    Set-ADUser -Identity $user -Clear manager
-    Set-ADUser -Identity $user -Clear employeeID
-    Set-ADUser -Identity $user -Clear employeeNumber
-    #>
-}
-
-#Admins
-
-
-#Admins
-# Determine unauthorized admins. For each admin in Active Directory...
-foreach ($admin in $authorizedADAdmins) {
-    # Is the admin authorized?
-    if ($admin -notin $authorizedADAdmins) {
-        # No, ask for confirmation to demote them
-        $confirmRemove = Read-Host -Prompt "Demoting $admin. Continue? [y/n]"
-        # If confirmed, remove admin privileges
-        if ($confirmRemove -eq "y" -or $confirmRemove -eq "yes") {
-            Remove-ADGroupMember -Identity "Domain Admins" -Members $admin -Confirm:$false
-            Write-Host "$admin demoted from Domain Admins group."
-        } else {
-            Write-Host "Doing nothing."
+            Write-Host "Skipped creating $user" -ForegroundColor Yellow
         }
     }
 }
 
-# Determine users that need admin permissions. For each authorized admin...
-foreach ($admin in $authorizedAdmins) {
-    # Is the admin authorized?
-    if ($admin -notin $authorizedADAdmins) {
-        # Yes, but they're not in the group. Ask for confirmation to promote them
-        $confirmAdd = Read-Host -Prompt "Promoting $admin. Continue? [y/n]"
-        # If confirmed, add admin privileges
-        if ($confirmAdd -eq "y" -or $confirmAdd -eq "yes") {
-            Add-ADGroupMember -Identity "Domain Admins" -Members $admin
-            Write-Host "$admin promoted to Domain Admins group."
-        } else {
-            Write-Host "Doing nothing."
+# Refresh AD user list
+$ADUsers = Get-ADUser -Filter * -Properties SamAccountName |
+    Select-Object -ExpandProperty SamAccountName
+
+# =========================
+# HARDEN AUTHORIZED USERS / ADMINS
+# =========================
+
+Write-Host "`nHardening authorized users/admins..." -ForegroundColor Cyan
+
+foreach ($user in $authorizedAccountsToHarden) {
+    if ($user -in $ADUsers) {
+        try {
+            # Reset password
+            Set-ADAccountPassword `
+                -Identity $user `
+                -NewPassword (ConvertTo-SecureString -AsPlainText $DefaultPassword -Force) `
+                -Reset
+
+            # Basic account hardening
+            Set-ADUser `
+                -Identity $user `
+                -PasswordNeverExpires $false `
+                -PasswordNotRequired $false `
+                -AllowReversiblePasswordEncryption $false `
+                -ChangePasswordAtLogon $false
+
+            # Kerberos pre-authentication required
+            Set-ADAccountControl -Identity $user -DoesNotRequirePreAuth $false
+
+            # Delegation hardening
+            Set-ADAccountControl -Identity $user -TrustedForDelegation $false
+            Set-ADAccountControl -Identity $user -TrustedToAuthForDelegation $false
+            Set-ADAccountControl -Identity $user -AccountNotDelegated $true
+
+            # Make sure account is enabled
+            Enable-ADAccount -Identity $user
+
+            Write-Host "Hardened account: $user" -ForegroundColor Green
+        } catch {
+            Write-Host "Failed to harden $user -- $($_.Exception.Message)" -ForegroundColor Red
         }
+    } else {
+        Write-Host "User not found, skipping hardening: $user" -ForegroundColor Yellow
     }
 }
 
-#Make Sure Users Aren't in Special Groups - Works but too many outputs - needs debugging
-<#
-foreach ($group in $OtherGroups) {
-    if ((Get-ADGroupMember -Identity $group -ErrorAction SilentlyContinue | Select-Object Name).Name -ne "") {
-        foreach ($user in (Get-ADGroupMember -Identity $group -ErrorAction SilentlyContinue | Select-Object Name).Name) {
-            $confirm = read-host -Prompt "Removing $user from $group. Continue? [y/n]"
-            # If the user wants to add the user, create the new user
-            if ($confirm -eq "y" -or $confirm -eq "yes") {
-                Remove-ADGroupMember -Identity $group -Members $user
-            } else {
-                Write-host "Doing nothing."
+# =========================
+# CLEAN UP PRIVILEGED GROUPS
+# =========================
+
+Write-Host "`nCleaning up privileged groups..." -ForegroundColor Cyan
+
+foreach ($groupName in $PrivilegedGroups) {
+    $group = Get-ADGroup -Identity $groupName -ErrorAction SilentlyContinue
+
+    if ($group) {
+        Write-Host "`nChecking group: $groupName" -ForegroundColor Cyan
+
+        $members = Get-ADGroupMember -Identity $groupName -ErrorAction SilentlyContinue |
+            Where-Object { $_.objectClass -eq "user" }
+
+        foreach ($member in $members) {
+            try {
+                $sam = (Get-ADUser $member.DistinguishedName -Properties SamAccountName).SamAccountName
+
+                # Only users in Admins.txt or built-in protected accounts should stay in privileged groups
+                if ($sam -notin $authorizedADAdmins -and $sam -notin $BuiltInAccounts) {
+                    $confirm = Read-Host -Prompt "Unauthorized privileged user $sam found in $groupName. Remove? [y/n]"
+
+                    if ($confirm -eq "y" -or $confirm -eq "yes") {
+                        Remove-ADGroupMember -Identity $groupName -Members $sam -Confirm:$false
+                        Write-Host "Removed $sam from $groupName" -ForegroundColor Green
+                    } else {
+                        Write-Host "Skipped removing $sam from $groupName" -ForegroundColor Yellow
+                    }
+                }
+            } catch {
+                Write-Host "Failed checking member in $groupName -- $($_.Exception.Message)" -ForegroundColor Yellow
             }
         }
+    } else {
+        Write-Host "Group not found, skipping: $groupName" -ForegroundColor Yellow
     }
 }
-#>
 
-#Make sure groups are not managed by groups
-foreach ($group in $OtherGroups) {
-    if ((Get-ADGroup -Identity $group -Properties ManagedBy).ManagedBy -ne "") {
-        #Autoconfirm due to lots of flagging by default
-        $confirm = "y"
-        #Remove the managed by group
-        if ($confirm -eq "y" -or $confirm -eq "yes") {
-            Set-ADGroup -Identity $group -ManagedBy $null
+# =========================
+# ADD AUTHORIZED ADMINS TO DOMAIN ADMINS
+# =========================
+
+Write-Host "`nMaking sure authorized admins are in Domain Admins..." -ForegroundColor Cyan
+
+$currentDomainAdmins = Get-ADGroupMember -Identity "Domain Admins" -ErrorAction SilentlyContinue |
+    Where-Object { $_.objectClass -eq "user" } |
+    ForEach-Object {
+        try {
+            (Get-ADUser $_.DistinguishedName -Properties SamAccountName).SamAccountName
+        } catch {
+            $_.SamAccountName
+        }
+    }
+
+foreach ($admin in $authorizedADAdmins) {
+    if ($admin -notin $currentDomainAdmins) {
+        $confirmAdd = Read-Host -Prompt "Authorized admin missing from Domain Admins: $admin. Add them? [y/n]"
+
+        if ($confirmAdd -eq "y" -or $confirmAdd -eq "yes") {
+            try {
+                Add-ADGroupMember -Identity "Domain Admins" -Members $admin
+                Write-Host "Added $admin to Domain Admins." -ForegroundColor Green
+            } catch {
+                Write-Host "Failed to add $admin to Domain Admins -- $($_.Exception.Message)" -ForegroundColor Red
+            }
         } else {
-            Write-host "Doing nothing."
+            Write-Host "Skipped adding $admin to Domain Admins." -ForegroundColor Yellow
         }
     }
 }
 
-##OTHER CONFIGS
-Set-ADDomain (Get-ADDomain).distinguishedname -Replace @{"ms-ds-MachineAccountQuota"="0"}
+# =========================
+# CLEAR MANAGEDBY FROM GROUPS
+# =========================
+
+Write-Host "`nClearing ManagedBy from AD groups..." -ForegroundColor Cyan
+
+$groups = Get-ADGroup -Filter * -Properties ManagedBy
+
+foreach ($group in $groups) {
+    if ($group.ManagedBy) {
+        try {
+            Set-ADGroup -Identity $group.DistinguishedName -ManagedBy $null
+            Write-Host "Cleared ManagedBy on group: $($group.Name)" -ForegroundColor Green
+        } catch {
+            Write-Host "Failed to clear ManagedBy on $($group.Name) -- $($_.Exception.Message)" -ForegroundColor Yellow
+        }
+    }
+}
+
+# =========================
+# MACHINE ACCOUNT QUOTA HARDENING
+# =========================
+
+Write-Host "`nSetting MachineAccountQuota to 0..." -ForegroundColor Cyan
+
+try {
+    Set-ADDomain (Get-ADDomain).DistinguishedName -Replace @{"ms-ds-MachineAccountQuota" = "0"}
+    Write-Host "Set ms-ds-MachineAccountQuota to 0." -ForegroundColor Green
+} catch {
+    Write-Host "Failed to set MachineAccountQuota -- $($_.Exception.Message)" -ForegroundColor Red
+}
+
+# =========================
+# FINAL CHECKS
+# =========================
+
+Write-Host "`nFinal AD users:" -ForegroundColor Cyan
+Get-ADUser -Filter * -Properties DoesNotRequirePreAuth, TrustedForDelegation, TrustedToAuthForDelegation, AccountNotDelegated |
+    Select-Object Name, SamAccountName, Enabled, DoesNotRequirePreAuth, TrustedForDelegation, TrustedToAuthForDelegation, AccountNotDelegated
+
+Write-Host "`nFinal Domain Admins:" -ForegroundColor Cyan
+Get-ADGroupMember -Identity "Domain Admins" |
+    Select-Object Name, SamAccountName, objectClass
+
+Write-Host "`nPrivileged group check:" -ForegroundColor Cyan
+foreach ($groupName in $PrivilegedGroups) {
+    if (Get-ADGroup -Identity $groupName -ErrorAction SilentlyContinue) {
+        Write-Host "`n$groupName:" -ForegroundColor Cyan
+        Get-ADGroupMember -Identity $groupName -ErrorAction SilentlyContinue |
+            Select-Object Name, SamAccountName, objectClass
+    }
+}
+
+Write-Host "`nManagedBy check:" -ForegroundColor Cyan
+Get-ADGroup -Filter * -Properties ManagedBy |
+    Where-Object { $_.ManagedBy } |
+    Select-Object Name, ManagedBy
+
+Write-Host "`nMachine Account Quota:" -ForegroundColor Cyan
+Get-ADDomain | Select-Object DistinguishedName, ms-DS-MachineAccountQuota
+
+Write-Host "`nAD user/admin cleanup and hardening complete." -ForegroundColor Green
