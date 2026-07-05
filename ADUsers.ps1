@@ -12,7 +12,6 @@ Write-Host "Starting AD user/admin cleanup and hardening..." -ForegroundColor Cy
 
 $DefaultPassword = "CyberPatriot1!"
 
-# Built-in accounts we should not delete
 $BuiltInAccounts = @(
     "Administrator",
     "Guest",
@@ -21,7 +20,6 @@ $BuiltInAccounts = @(
     "krbtgt"
 )
 
-# Privileged groups to check
 $PrivilegedGroups = @(
     "Domain Admins",
     "Enterprise Admins",
@@ -34,7 +32,6 @@ $PrivilegedGroups = @(
     "DnsAdmins"
 )
 
-# Get script folder
 $ScriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { Get-Location }
 
 $UsersFile = Join-Path $ScriptDir "Users.txt"
@@ -50,7 +47,6 @@ if (!(Test-Path $AdminsFile)) {
     exit
 }
 
-# Read authorized users/admins
 $authorizedADUsers = Get-Content $UsersFile |
     Where-Object { $_.Trim() -ne "" } |
     ForEach-Object { $_.Trim() }
@@ -99,7 +95,6 @@ foreach ($user in $ADUsers) {
     }
 }
 
-# Refresh AD user list
 $ADUsers = Get-ADUser -Filter * -Properties SamAccountName |
     Select-Object -ExpandProperty SamAccountName
 
@@ -132,7 +127,6 @@ foreach ($user in $authorizedAccountsToHarden) {
     }
 }
 
-# Refresh AD user list
 $ADUsers = Get-ADUser -Filter * -Properties SamAccountName |
     Select-Object -ExpandProperty SamAccountName
 
@@ -145,13 +139,11 @@ Write-Host "`nHardening authorized users/admins..." -ForegroundColor Cyan
 foreach ($user in $authorizedAccountsToHarden) {
     if ($user -in $ADUsers) {
         try {
-            # Reset password
             Set-ADAccountPassword `
                 -Identity $user `
                 -NewPassword (ConvertTo-SecureString -AsPlainText $DefaultPassword -Force) `
                 -Reset
 
-            # Basic account hardening
             Set-ADUser `
                 -Identity $user `
                 -PasswordNeverExpires $false `
@@ -159,15 +151,11 @@ foreach ($user in $authorizedAccountsToHarden) {
                 -AllowReversiblePasswordEncryption $false `
                 -ChangePasswordAtLogon $false
 
-            # Require Kerberos pre-authentication
             Set-ADAccountControl -Identity $user -DoesNotRequirePreAuth $false
-
-            # Delegation hardening
             Set-ADAccountControl -Identity $user -TrustedForDelegation $false
             Set-ADAccountControl -Identity $user -TrustedToAuthForDelegation $false
             Set-ADAccountControl -Identity $user -AccountNotDelegated $true
 
-            # Enable account
             Enable-ADAccount -Identity $user
 
             Write-Host "Hardened account: $user" -ForegroundColor Green
@@ -198,7 +186,6 @@ foreach ($groupName in $PrivilegedGroups) {
                 if ($member.objectClass -eq "user") {
                     $sam = (Get-ADUser $member.DistinguishedName -Properties SamAccountName).SamAccountName
 
-                    # Only Admins.txt users or protected built-ins should stay in privileged groups
                     if ($sam -notin $authorizedADAdmins -and $sam -notin $BuiltInAccounts) {
                         $confirm = Read-Host -Prompt "Unauthorized privileged user $sam found in $groupName. Remove? [y/n]"
 
@@ -212,7 +199,6 @@ foreach ($groupName in $PrivilegedGroups) {
                 }
 
                 if ($member.objectClass -eq "group") {
-                    # Remove indirect Domain Admin membership from nested groups
                     if ($groupName -eq "Domain Admins") {
                         $confirmNested = Read-Host -Prompt "Nested group $($member.Name) found in Domain Admins. Remove it? [y/n]"
 
@@ -278,7 +264,6 @@ foreach ($admin in $authorizedADAdmins) {
 
 Write-Host "`nFixing adminCount settings..." -ForegroundColor Cyan
 
-# Authorized admins should have adminCount=1
 foreach ($admin in $authorizedADAdmins) {
     if (Get-ADUser -Identity $admin -ErrorAction SilentlyContinue) {
         try {
@@ -290,7 +275,6 @@ foreach ($admin in $authorizedADAdmins) {
     }
 }
 
-# Non-admin users should not have adminCount=1
 $adminCountUsers = Get-ADUser -Filter * -Properties adminCount, SamAccountName |
     Where-Object {
         $_.adminCount -eq 1 -and
@@ -489,6 +473,41 @@ try {
 }
 
 # =========================
+# LOGON SCRIPT PERMISSION HARDENING
+# =========================
+
+Write-Host "`nChecking user logon script permissions..." -ForegroundColor Cyan
+
+$DomainDnsName = (Get-ADDomain).DNSRoot
+$ScriptsPath = "C:\Windows\SYSVOL\sysvol\$DomainDnsName\scripts"
+
+$usersWithScripts = Get-ADUser -Filter * -Properties ScriptPath, SamAccountName |
+    Where-Object { $_.ScriptPath -and $_.ScriptPath.Trim() -ne "" }
+
+foreach ($user in $usersWithScripts) {
+    if ($user.ScriptPath.StartsWith("\\")) {
+        $scriptPath = $user.ScriptPath
+    } else {
+        $scriptPath = Join-Path $ScriptsPath $user.ScriptPath
+    }
+
+    if (Test-Path $scriptPath) {
+        Write-Host "Checking logon script for $($user.SamAccountName): $scriptPath" -ForegroundColor Cyan
+
+        try {
+            icacls $scriptPath /remove:g Everyone
+            icacls $scriptPath /remove:g "Everyone"
+
+            Write-Host "Removed Everyone permissions from logon script: $scriptPath" -ForegroundColor Green
+        } catch {
+            Write-Host "Failed to fix logon script permissions for $($user.SamAccountName) -- $($_.Exception.Message)" -ForegroundColor Yellow
+        }
+    } else {
+        Write-Host "Logon script listed but file not found for $($user.SamAccountName): $scriptPath" -ForegroundColor Yellow
+    }
+}
+
+# =========================
 # CLEAR MANAGEDBY FROM GROUPS
 # =========================
 
@@ -525,8 +544,8 @@ try {
 # =========================
 
 Write-Host "`nFinal AD users:" -ForegroundColor Cyan
-Get-ADUser -Filter * -Properties DoesNotRequirePreAuth, TrustedForDelegation, TrustedToAuthForDelegation, AccountNotDelegated, PasswordNeverExpires, adminCount, ServicePrincipalName |
-    Select-Object Name, SamAccountName, Enabled, PasswordNeverExpires, DoesNotRequirePreAuth, TrustedForDelegation, TrustedToAuthForDelegation, AccountNotDelegated, adminCount, ServicePrincipalName
+Get-ADUser -Filter * -Properties DoesNotRequirePreAuth, TrustedForDelegation, TrustedToAuthForDelegation, AccountNotDelegated, PasswordNeverExpires, adminCount, ServicePrincipalName, ScriptPath |
+    Select-Object Name, SamAccountName, Enabled, PasswordNeverExpires, DoesNotRequirePreAuth, TrustedForDelegation, TrustedToAuthForDelegation, AccountNotDelegated, adminCount, ServicePrincipalName, ScriptPath
 
 Write-Host "`nFinal Domain Admins:" -ForegroundColor Cyan
 Get-ADGroupMember -Identity "Domain Admins" |
