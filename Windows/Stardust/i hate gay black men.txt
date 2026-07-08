@@ -1,0 +1,43 @@
+# directory to search
+$directory = "C:\Windows"
+
+# define the file types (add more)
+$fileTypes = @{
+    ".txt" = "C:\Logs\Windows\txt.log"
+    ".jpg" = "C:\Logs\Windows\jpg.log"
+    ".png" = "C:\Logs\Windows\png.log"
+    ".pdf" = "C:\Logs\Windows\pdf.log"
+    ".ps1" = "C:\Logs\Windows\ps1.log"
+    ".bat" = "C:\Logs\Windows\bat.log"
+    ".cvs" = "C:\Logs\Windows\csv.log"
+}
+
+$logDir = "C:\Logs\Windows"
+if (!(Test-Path -Path $logDir)) {
+    New-Item -ItemType Directory -Path $logDir | Out-Null
+}
+
+foreach ($logFile in $fileTypes.Values) {
+    if (Test-Path -Path $logFile) {
+        Clear-Content -Path $logFile
+    }
+}
+
+# Search for files and log them
+foreach ($fileType in $fileTypes.GetEnumerator()) {
+    $extension = $fileType.Key
+    $logFile = $fileType.Value
+
+    # Get files with the specified extension
+    $files = Get-ChildItem -Path $directory -Recurse -Filter "*$extension" -File -ErrorAction SilentlyContinue
+
+    # Write file list to the log file
+    if ($files) {
+        $files.FullName | Out-File -FilePath $logFile -Append
+        Write-Host "Logged $($files.Count) $extension files to $logFile"
+    } else {
+        Write-Host "No $extension files found."
+    }
+}
+
+Write-Host "File listing complete. Logs saved in $logDir."

@@ -1,0 +1,22 @@
+# httpd.conf
+
+SSLVerifyClient require
+AllowOverride None
+SSLProtocol -SSlv2 -SSLv3
+SSLEngine On
+LogFormat "%a %A %h %H %l %m %s %t %u %U \"%{Referer}i\"" combined
+LogLevel warn
+MaxKeepAliveRequests 100
+Options -IncludesNoExec
+LimitRequestFieldSize 8190
+LimitRequestLine 8190
+-MultiViews
+-Indexes
+LimitRequestBody 1
+LimitRequestFields 1
+Order allow,deny #EXCEPT FOR ROOT
+KeepAliveTimeout 5
+KeepAlive On
+Timeout 200
+# Deny from all
+SSLCipherSuite !EXPORT

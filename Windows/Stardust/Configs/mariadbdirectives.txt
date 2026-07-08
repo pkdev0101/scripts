@@ -1,0 +1,6 @@
+general_log = 1
+slow_query_log = 1
+bind-address = 127.0.0.1
+symbolic-links = 0
+local_infile = 0
+max_connections = 100
