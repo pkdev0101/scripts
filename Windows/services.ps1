@@ -1,3 +1,12 @@
+#Services 2.1 by Ishan Jha (fixed)
+#Script does: Setting all services listed to the correct settings, configure possible crit services based on prompt, and look for potential malicious, user created services.
+#Fixes applied:
+#  1. $sddlcommands changed from a scriptblock {} to a proper array @() so foreach actually iterates each SDDL string
+#  2. SDDL commands are now actually executed (previously only printed to console)
+#  3. Fixed "$service.Name-StartupType" typo that broke every call to ServiceConf in the main loop
+#  4. Fixed "Runninng" typo on Windows Time so it actually starts
+#  5. Added try/catch + logging around sc.exe execution and malicious-service detection
+
 # ---------------------------------------------------------------------------
 # SDDL baseline reset
 # ---------------------------------------------------------------------------
@@ -178,7 +187,7 @@ $services = @(
     @{Name="Secure Socket Tunneling Protocol Service"; StartupType="Disabled"; Status="Stopped"},
     @{Name="Security Accounts Manager"; StartupType="Automatic"; Status="Running"},
     @{Name="Security Center"; StartupType="Automatic"; Status="Running"},
-    @{Name="Server"; StartupType="Automatic"; Status="Running"},
+    @{Name="Server"; StartupType="Disabled"; Status="Stopped"},  # SMB fileshare - only enable if README explicitly requires it
     @{Name="Shell Hardware Detection"; StartupType="Automatic"; Status="Running"},
     @{Name="Simple TCP/IP Services"; StartupType="Disabled"; Status="Stopped"},
     @{Name="SNMP Service"; StartupType="Disabled"; Status="Stopped"},
@@ -293,6 +302,16 @@ if ($IIS -eq "y" -or $IIS -eq "yes") {
     ServiceConf -ServiceName "World Wide Web Publishing Service" -StartupType "Automatic" -Status "Running"
 } else {
     ServiceConf -ServiceName "World Wide Web Publishing Service" -StartupType "Disabled" -Status "Stopped"
+}
+
+# --- SMB / fileshare prompt: only enable "Server" if README explicitly calls for it ---
+$SMB = Read-Host -Prompt "Is SMB fileshare (Server service) required by the README? [y/n]"
+if ($SMB -eq "y" -or $SMB -eq "yes") {
+    Write-Host -ForegroundColor Green "Enabling and starting Server (SMB) service..."
+    ServiceConf -ServiceName "Server" -StartupType "Automatic" -Status "Running"
+} else {
+    Write-Host -ForegroundColor Yellow "Disabling Server (SMB) service..."
+    ServiceConf -ServiceName "Server" -StartupType "Disabled" -Status "Stopped"
 }
 
 # ---------------------------------------------------------------------------
