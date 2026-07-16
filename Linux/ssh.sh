@@ -1,26 +1,20 @@
 #!/usr/bin/env bash
 
-# Secure OpenSSH configuration
-# Intended for Ubuntu/Debian and similar systemd-based Linux systems.
+# OpenSSH hardening script
+# - Forces SSH to port 22
+# - Disables password authentication
+# - Secures SSH configuration and key permissions
+# - Creates a backup
+# - Validates configuration before reloading SSH
 #
-# Default behavior:
-#   - Keeps the current SSH port
-#   - Keeps password authentication unchanged
-#   - Secures SSH configuration, host keys, and user SSH files
-#
-# To disable passwords AFTER confirming key login works:
-#   sudo env DISABLE_PASSWORD_AUTH=yes bash secure-ssh.sh
-#
-# To deliberately change the port:
-#   sudo env SSH_PORT=2345 ALLOW_PORT_CHANGE=yes bash secure-ssh.sh
+# IMPORTANT:
+# Confirm that at least one authorized SSH key exists before running.
+# Keep your current SSH session open until a second connection succeeds.
 
 set -Eeuo pipefail
 
-SSHD_CONFIG="${SSHD_CONFIG:-/etc/ssh/sshd_config}"
-SSH_DIRECTORY="/etc/ssh"
-
-DISABLE_PASSWORD_AUTH="${DISABLE_PASSWORD_AUTH:-no}"
-ALLOW_PORT_CHANGE="${ALLOW_PORT_CHANGE:-no}"
+SSHD_CONFIG="/etc/ssh/sshd_config"
+SSH_DIR="/etc/ssh"
 
 BEGIN_MARKER="# BEGIN MANAGED SSH HARDENING"
 END_MARKER="# END MANAGED SSH HARDENING"
@@ -36,7 +30,7 @@ if [[ $EUID -ne 0 ]]; then
 fi
 
 if [[ ! -f "$SSHD_CONFIG" ]]; then
-    echo "ERROR: $SSHD_CONFIG does not exist."
+    echo "ERROR: $SSHD_CONFIG was not found."
     exit 1
 fi
 
@@ -52,73 +46,47 @@ if [[ -z "$SSHD_BIN" ]]; then
 fi
 
 ###############################################################################
-# Determine and validate the SSH port
+# Make sure key authentication is available
 ###############################################################################
 
-CURRENT_PORT="$(
-    "$SSHD_BIN" -T -f "$SSHD_CONFIG" 2>/dev/null |
-    awk '$1 == "port" { print $2; exit }'
-)"
-
-CURRENT_PORT="${CURRENT_PORT:-22}"
-SSH_PORT="${SSH_PORT:-$CURRENT_PORT}"
-
-if ! [[ "$SSH_PORT" =~ ^[0-9]+$ ]] ||
-   (( SSH_PORT < 1 || SSH_PORT > 65535 )); then
-    echo "ERROR: Invalid SSH port: $SSH_PORT"
-    exit 1
-fi
-
-if [[ "$SSH_PORT" != "$CURRENT_PORT" &&
-      "$ALLOW_PORT_CHANGE" != "yes" ]]; then
-    echo "ERROR: Refusing to change SSH from port $CURRENT_PORT to $SSH_PORT."
-    echo
-    echo "Open the new port in the firewall first, then run:"
-    echo "sudo env SSH_PORT=$SSH_PORT ALLOW_PORT_CHANGE=yes bash $0"
-    exit 1
-fi
-
-###############################################################################
-# Confirm that at least one regular user has an authorized key before
-# disabling passwords
-###############################################################################
-
-has_authorized_key="no"
+authorized_key_found="no"
 
 while IFS=: read -r username _ uid _ _ home shell; do
-    if (( uid >= 1000 )) &&
-       [[ "$shell" != */nologin ]] &&
-       [[ "$shell" != */false ]] &&
-       [[ -s "$home/.ssh/authorized_keys" ]]; then
+    if (( uid == 0 || uid >= 1000 )); then
+        if [[ "$shell" != */nologin &&
+              "$shell" != */false &&
+              -s "$home/.ssh/authorized_keys" ]]; then
 
-        has_authorized_key="yes"
-        echo "Found authorized keys for user: $username"
-        break
+            echo "Found authorized SSH keys for: $username"
+            authorized_key_found="yes"
+        fi
     fi
 done < <(getent passwd)
 
-if [[ "$DISABLE_PASSWORD_AUTH" == "yes" &&
-      "$has_authorized_key" != "yes" ]]; then
-    echo "ERROR: No non-empty authorized_keys file was found for a regular user."
-    echo "Password authentication will not be disabled."
+if [[ "$authorized_key_found" != "yes" ]]; then
+    echo
+    echo "ERROR: No nonempty authorized_keys file was found."
+    echo "PasswordAuthentication no could lock you out."
+    echo
+    echo "Add an authorized key before running this script."
     exit 1
 fi
 
 ###############################################################################
-# Back up the complete SSH configuration
+# Create backup
 ###############################################################################
 
 timestamp="$(date +'%Y%m%d-%H%M%S')"
 backup_directory="/var/backups/ssh-hardening-$timestamp"
 
 mkdir -p "$backup_directory"
-cp -a "$SSH_DIRECTORY" "$backup_directory/"
+cp -a "$SSH_DIR" "$backup_directory/"
 
-echo "SSH backup created at:"
+echo "Backup created:"
 echo "$backup_directory/ssh"
 
 ###############################################################################
-# Build the managed configuration block
+# Build hardened sshd_config
 ###############################################################################
 
 temporary_base="$(mktemp)"
@@ -131,7 +99,7 @@ cleanup() {
 
 trap cleanup EXIT
 
-# Remove only a previous block created by this script.
+# Remove a previous block created by this script.
 awk \
     -v begin="$BEGIN_MARKER" \
     -v end="$END_MARKER" '
@@ -150,59 +118,93 @@ awk \
     }
 ' "$SSHD_CONFIG" > "$temporary_base"
 
-cat > "$temporary_block" <<EOF
-$BEGIN_MARKER
+# Remove existing global Port directives.
+# Port can be listed more than once, which could make SSH listen on
+# multiple ports.
+sed -Ei \
+    '/^[[:space:]]*Port[[:space:]]+[0-9]+[[:space:]]*($|#)/Id' \
+    "$temporary_base"
 
-# This section is managed by secure-ssh.sh.
-# It is placed first because OpenSSH normally uses the first value found.
+cat > "$temporary_block" <<'EOF'
+# BEGIN MANAGED SSH HARDENING
 
-Port $SSH_PORT
+# SSH protocol version 2 is the only version supported by modern OpenSSH.
+# The obsolete "Protocol 2" directive is intentionally not used.
+
+###############################################################################
+# Network
+###############################################################################
+
+Port 22
+
+###############################################################################
+# Authentication
+###############################################################################
 
 PermitRootLogin no
 PubkeyAuthentication yes
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+ChallengeResponseAuthentication no
 PermitEmptyPasswords no
-StrictModes yes
-
-HostbasedAuthentication no
-IgnoreRhosts yes
 PermitUserEnvironment no
+StrictModes yes
+UsePAM yes
+
+###############################################################################
+# Disable old trust methods
+###############################################################################
+
+IgnoreRhosts yes
+HostbasedAuthentication no
+
+###############################################################################
+# Login limits
+###############################################################################
+
+# 60 seconds, not 60 minutes.
+LoginGraceTime 60
+
+MaxAuthTries 4
+MaxSessions 4
+MaxStartups 10:30:60
+
+###############################################################################
+# Idle and unresponsive connections
+###############################################################################
+
+ClientAliveInterval 600
+
+# A value of 0 disables connection termination.
+ClientAliveCountMax 1
+
+###############################################################################
+# Forwarding and tunneling
+###############################################################################
 
 AllowAgentForwarding no
 AllowTcpForwarding no
 AllowStreamLocalForwarding no
 GatewayPorts no
 X11Forwarding no
+X11UseLocalhost yes
 PermitTunnel no
 
-LoginGraceTime 60
-MaxAuthTries 3
-MaxSessions 4
-MaxStartups 10:30:60
+###############################################################################
+# Other security settings
+###############################################################################
 
-ClientAliveInterval 300
-ClientAliveCountMax 1
-
+Compression no
 UseDNS no
 PrintLastLog yes
 LogLevel VERBOSE
-EOF
 
-if [[ "$DISABLE_PASSWORD_AUTH" == "yes" ]]; then
-    cat >> "$temporary_block" <<'EOF'
-
-# Enabled only after an authorized key was detected.
-PasswordAuthentication no
-KbdInteractiveAuthentication no
-ChallengeResponseAuthentication no
-EOF
-fi
-
-cat >> "$temporary_block" <<EOF
-
-$END_MARKER
+# END MANAGED SSH HARDENING
 
 EOF
 
+# Put the managed block at the beginning because OpenSSH normally uses
+# the first value it finds for most directives.
 cat "$temporary_block" "$temporary_base" > "$temporary_config"
 
 install \
@@ -213,28 +215,30 @@ install \
     "$SSHD_CONFIG"
 
 ###############################################################################
-# Secure server configuration and host keys
+# Secure SSH server files
 ###############################################################################
 
-chown root:root "$SSH_DIRECTORY"
-chmod 755 "$SSH_DIRECTORY"
+chown root:root "$SSH_DIR"
+chmod 755 "$SSH_DIR"
 
 chown root:root "$SSHD_CONFIG"
 chmod 600 "$SSHD_CONFIG"
 
-if [[ -d "$SSH_DIRECTORY/sshd_config.d" ]]; then
-    chown root:root "$SSH_DIRECTORY/sshd_config.d"
-    chmod 755 "$SSH_DIRECTORY/sshd_config.d"
+# Secure SSH drop-in configuration files.
+if [[ -d "$SSH_DIR/sshd_config.d" ]]; then
+    chown root:root "$SSH_DIR/sshd_config.d"
+    chmod 755 "$SSH_DIR/sshd_config.d"
 
-    find "$SSH_DIRECTORY/sshd_config.d" \
+    find "$SSH_DIR/sshd_config.d" \
         -maxdepth 1 \
         -type f \
+        -name '*.conf' \
         -exec chown root:root {} + \
         -exec chmod 600 {} +
 fi
 
-# Host private keys: root-readable only.
-find "$SSH_DIRECTORY" \
+# Secure server host private keys.
+find "$SSH_DIR" \
     -maxdepth 1 \
     -type f \
     -name 'ssh_host_*_key' \
@@ -242,8 +246,8 @@ find "$SSH_DIRECTORY" \
     -exec chown root:root {} + \
     -exec chmod 600 {} +
 
-# Host public keys and public host certificates.
-find "$SSH_DIRECTORY" \
+# Secure server host public keys and certificates.
+find "$SSH_DIR" \
     -maxdepth 1 \
     -type f \
     \( -name 'ssh_host_*_key.pub' -o -name 'ssh_host_*-cert.pub' \) \
@@ -251,11 +255,11 @@ find "$SSH_DIRECTORY" \
     -exec chmod 644 {} +
 
 ###############################################################################
-# Secure each local user's SSH directory
+# Secure users' SSH directories and keys
 ###############################################################################
 
 while IFS=: read -r username _ uid _ _ home shell; do
-    # Process root and normal users with standard home locations.
+    # Process root and normal users.
     if (( uid != 0 && uid < 1000 )); then
         continue
     fi
@@ -264,20 +268,20 @@ while IFS=: read -r username _ uid _ _ home shell; do
         continue
     fi
 
-    ssh_directory="$home/.ssh"
-
-    if [[ ! -d "$ssh_directory" ]]; then
+    if [[ ! -d "$home/.ssh" ]]; then
         continue
     fi
 
     primary_group="$(id -gn "$username")"
+    user_ssh_directory="$home/.ssh"
 
-    # A writable home directory can cause StrictModes failures.
+    # Home directory must not be writable by group or others.
     chmod go-w "$home"
 
-    chown "$username:$primary_group" "$ssh_directory"
-    chmod 700 "$ssh_directory"
+    chown "$username:$primary_group" "$user_ssh_directory"
+    chmod 700 "$user_ssh_directory"
 
+    # Sensitive SSH files.
     for filename in \
         authorized_keys \
         authorized_keys2 \
@@ -285,7 +289,7 @@ while IFS=: read -r username _ uid _ _ home shell; do
         config \
         known_hosts
     do
-        filepath="$ssh_directory/$filename"
+        filepath="$user_ssh_directory/$filename"
 
         if [[ -f "$filepath" ]]; then
             chown "$username:$primary_group" "$filepath"
@@ -293,8 +297,8 @@ while IFS=: read -r username _ uid _ _ home shell; do
         fi
     done
 
-    # Secure any user private keys stored in ~/.ssh.
-    find "$ssh_directory" \
+    # User private keys.
+    find "$user_ssh_directory" \
         -maxdepth 1 \
         -type f \
         -name 'id_*' \
@@ -303,89 +307,111 @@ while IFS=: read -r username _ uid _ _ home shell; do
         -exec chown "$username:$primary_group" {} + \
         -exec chmod 600 {} +
 
-    # Public keys and public certificates are not secret.
-    find "$ssh_directory" \
+    # User public keys and certificates.
+    find "$user_ssh_directory" \
         -maxdepth 1 \
         -type f \
         \( -name 'id_*.pub' -o -name '*-cert.pub' \) \
         -exec chown "$username:$primary_group" {} + \
         -exec chmod 644 {} +
 
-    echo "Secured SSH files for user: $username"
+    echo "Secured SSH files for: $username"
 done < <(getent passwd)
 
 ###############################################################################
-# Validate configuration before applying it
+# Validate configuration
 ###############################################################################
 
+restore_backup() {
+    echo "Restoring SSH backup..."
+
+    rm -rf "$SSH_DIR"
+    cp -a "$backup_directory/ssh" "$SSH_DIR"
+}
+
 echo
-echo "Testing SSH configuration..."
+echo "Checking SSH configuration..."
 
 if ! "$SSHD_BIN" -t -f "$SSHD_CONFIG"; then
     echo "ERROR: SSH configuration validation failed."
-    echo "Restoring the original configuration..."
-
-    rm -rf "$SSH_DIRECTORY"
-    cp -a "$backup_directory/ssh" "$SSH_DIRECTORY"
-
-    echo "Original SSH configuration restored."
+    restore_backup
     exit 1
 fi
 
-echo "Configuration test passed."
+echo "Configuration syntax is valid."
 
 ###############################################################################
-# Reload SSH safely
+# Confirm effective port
+###############################################################################
+
+mapfile -t effective_ports < <(
+    "$SSHD_BIN" -T -f "$SSHD_CONFIG" |
+        awk '$1 == "port" {print $2}' |
+        sort -u
+)
+
+if [[ ${#effective_ports[@]} -ne 1 ||
+      "${effective_ports[0]}" != "22" ]]; then
+
+    echo "ERROR: SSH is not configured exclusively for port 22."
+    printf 'Detected ports: %s\n' "${effective_ports[*]:-none}"
+
+    restore_backup
+    exit 1
+fi
+
+###############################################################################
+# Reload SSH
 ###############################################################################
 
 ssh_service=""
 
 if systemctl list-unit-files --type=service 2>/dev/null |
-   grep -q '^ssh\.service'; then
+    grep -q '^ssh\.service'; then
+
     ssh_service="ssh"
+
 elif systemctl list-unit-files --type=service 2>/dev/null |
-     grep -q '^sshd\.service'; then
+    grep -q '^sshd\.service'; then
+
     ssh_service="sshd"
 else
-    echo "ERROR: Could not locate the SSH systemd service."
-    echo "Configuration was changed but the service was not reloaded."
+    echo "ERROR: Could not find ssh.service or sshd.service."
+    restore_backup
     exit 1
 fi
 
 if ! systemctl reload "$ssh_service"; then
-    echo "Reload failed; attempting a restart..."
+    echo "Reload failed. Attempting restart..."
     systemctl restart "$ssh_service"
 fi
 
 if ! systemctl is-active --quiet "$ssh_service"; then
     echo "ERROR: SSH service is not active."
-    echo "Restoring the original configuration..."
 
-    rm -rf "$SSH_DIRECTORY"
-    cp -a "$backup_directory/ssh" "$SSH_DIRECTORY"
-
+    restore_backup
     systemctl restart "$ssh_service"
     exit 1
 fi
 
 ###############################################################################
-# Display effective settings
+# Display final settings
 ###############################################################################
 
 echo
 echo "SSH hardening completed successfully."
 echo "SSH service: $ssh_service"
-echo "SSH port: $SSH_PORT"
+echo "SSH port: 22"
 echo "Backup: $backup_directory/ssh"
 echo
-echo "Effective important settings:"
-echo "----------------------------------------"
+echo "Effective SSH settings:"
+echo "============================================================"
 
 "$SSHD_BIN" -T -f "$SSHD_CONFIG" |
     grep -E \
-    '^(port|permitrootlogin|pubkeyauthentication|passwordauthentication|kbdinteractiveauthentication|permitemptypasswords|strictmodes|allowagentforwarding|allowtcpforwarding|x11forwarding|maxauthtries|maxsessions|maxstartups|logingracetime|clientaliveinterval|clientalivecountmax|usedns|loglevel) '
+    '^(port|permitrootlogin|pubkeyauthentication|passwordauthentication|kbdinteractiveauthentication|permitemptypasswords|permituserenvironment|strictmodes|usepam|ignorerhosts|hostbasedauthentication|logingracetime|maxauthtries|maxsessions|maxstartups|clientaliveinterval|clientalivecountmax|allowagentforwarding|allowtcpforwarding|allowstreamlocalforwarding|gatewayports|x11forwarding|permitunnel|compression|usedns|printlastlog|loglevel) '
 
-echo "----------------------------------------"
+echo "============================================================"
 echo
-echo "IMPORTANT: Keep the current SSH session open."
-echo "Open a second terminal and verify that you can still connect."
+echo "Keep your current SSH session open."
+echo "Test a second SSH connection using port 22 before logging out."
