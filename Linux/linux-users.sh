@@ -9,7 +9,7 @@
 # Users.txt  = authorized non-admin users
 # Admins.txt = authorized administrators
 #
-# The detected MAIN_USER password is not changed.
+# The detected MAIN_USER password and password-aging values are not changed.
 #
 # IMPORTANT:
 # The default password below is shared by every other authorized account.
@@ -25,6 +25,12 @@ USERS_FILE="$SCRIPT_DIR/Users.txt"
 ADMINS_FILE="$SCRIPT_DIR/Admins.txt"
 
 DEFAULT_PASSWORD="${DEFAULT_PASSWORD:-CyberPatriot1!}"
+
+# Password-aging policy for every authorized account except MAIN_USER.
+PASSWORD_MIN_DAYS="${PASSWORD_MIN_DAYS:-7}"
+PASSWORD_MAX_DAYS="${PASSWORD_MAX_DAYS:-90}"
+PASSWORD_WARN_DAYS="${PASSWORD_WARN_DAYS:-14}"
+
 ADMIN_GROUPS=("sudo" "admin" "wheel")
 
 TIMESTAMP="$(date +%Y%m%d-%H%M%S)"
@@ -151,6 +157,18 @@ fi
 [[ -f "$USERS_FILE" ]] || die "Missing Users.txt in $SCRIPT_DIR"
 [[ -f "$ADMINS_FILE" ]] || die "Missing Admins.txt in $SCRIPT_DIR"
 
+for value_name in PASSWORD_MIN_DAYS PASSWORD_MAX_DAYS PASSWORD_WARN_DAYS; do
+    value="${!value_name}"
+
+    [[ "$value" =~ ^[0-9]+$ ]] || {
+        die "$value_name must be a nonnegative whole number."
+    }
+done
+
+(( PASSWORD_MIN_DAYS <= PASSWORD_MAX_DAYS )) || {
+    die "PASSWORD_MIN_DAYS cannot be greater than PASSWORD_MAX_DAYS."
+}
+
 mapfile -t AUTH_USERS < <(read_list "$USERS_FILE")
 mapfile -t AUTH_ADMINS < <(read_list "$ADMINS_FILE")
 
@@ -239,6 +257,11 @@ is_human_user() {
 echo "=== Linux Users/Admins Hardening Script ==="
 echo "Script folder: $SCRIPT_DIR"
 echo "Main user password will NOT be changed: $MAIN_USER"
+echo "Main user password-aging values will NOT be changed."
+echo "Password policy for every other authorized account:"
+echo "  Minimum age: $PASSWORD_MIN_DAYS days"
+echo "  Maximum age: $PASSWORD_MAX_DAYS days"
+echo "  Warning period: $PASSWORD_WARN_DAYS days"
 echo "Local human UID range: $UID_MIN_VALUE-$UID_MAX_VALUE"
 echo
 
@@ -350,7 +373,13 @@ harden_authorized_user() {
         echo "WARNING: $user has no password."
     fi
 
-    chage -M 90 -m 7 -W 14 -- "$user"
+    if [[ "$user" == "$MAIN_USER" ]]; then
+        echo "Skipping password-aging changes for main user: $MAIN_USER"
+    else
+        chage             -m "$PASSWORD_MIN_DAYS"             -M "$PASSWORD_MAX_DAYS"             -W "$PASSWORD_WARN_DAYS"             -- "$user"
+
+        echo "Password aging set for $user: min=$PASSWORD_MIN_DAYS, max=$PASSWORD_MAX_DAYS, warning=$PASSWORD_WARN_DAYS"
+    fi
 
     # Everyone except MAIN_USER gets the configured temporary password.
     set_default_password "$user"
@@ -656,6 +685,21 @@ echo
 echo "Password status:"
 for user in "${ALL_AUTHORIZED[@]}"; do
     passwd -S "$user" 2>/dev/null || true
+done
+
+echo
+echo "Password-aging status:"
+for user in "${ALL_AUTHORIZED[@]}"; do
+    local_user_exists "$user" || continue
+
+    echo
+    echo "Account: $user"
+
+    if [[ "$user" == "$MAIN_USER" ]]; then
+        echo "  Main user: aging policy was intentionally not changed."
+    fi
+
+    chage -l -- "$user" 2>/dev/null | grep -E         '^(Minimum number of days between password change|Maximum number of days between password change|Number of days of warning before password expires)'         || true
 done
 
 echo
