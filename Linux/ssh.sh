@@ -3,18 +3,20 @@
 # OpenSSH hardening script
 # - Forces SSH to port 22
 # - Disables password authentication
+# - Generates and authorizes an SSH key for any non-system user who doesn't
+#   already have one, so no one is locked out by the change above
 # - Secures SSH configuration and key permissions
 # - Creates a backup
 # - Validates configuration before reloading SSH
 #
 # IMPORTANT:
-# Confirm that at least one authorized SSH key exists before running.
 # Keep your current SSH session open until a second connection succeeds.
 
 set -Eeuo pipefail
 
 SSHD_CONFIG="/etc/ssh/sshd_config"
 SSH_DIR="/etc/ssh"
+SSH_PORT="22"
 
 BEGIN_MARKER="# BEGIN MANAGED SSH HARDENING"
 END_MARKER="# END MANAGED SSH HARDENING"
@@ -48,29 +50,62 @@ fi
 ###############################################################################
 # Make sure key authentication is available
 ###############################################################################
+#
+# PasswordAuthentication will be disabled below. Rather than just checking
+# for an existing key and refusing to proceed, generate and authorize one
+# for any non-system user (root or uid >= 1000, with a real shell) that
+# doesn't already have one, so no account is locked out of SSH access.
 
-authorized_key_found="no"
+echo
+echo "Ensuring non-system users have an authorized SSH key..."
+
+generated_key_users=()
 
 while IFS=: read -r username _ uid _ _ home shell; do
-    if (( uid == 0 || uid >= 1000 )); then
-        if [[ "$shell" != */nologin &&
-              "$shell" != */false &&
-              -s "$home/.ssh/authorized_keys" ]]; then
-
-            echo "Found authorized SSH keys for: $username"
-            authorized_key_found="yes"
-        fi
+    if (( uid != 0 && uid < 1000 )); then
+        continue
     fi
-done < <(getent passwd)
 
-if [[ "$authorized_key_found" != "yes" ]]; then
-    echo
-    echo "ERROR: No nonempty authorized_keys file was found."
-    echo "PasswordAuthentication no could lock you out."
-    echo
-    echo "Add an authorized key before running this script."
-    exit 1
-fi
+    if [[ "$shell" == */nologin || "$shell" == */false ]]; then
+        continue
+    fi
+
+    # Same home-directory scope as the permission-normalization pass below,
+    # so every key generated here is guaranteed to get its ownership and
+    # permissions fixed up later in this script.
+    if [[ "$home" != "/root" && "$home" != /home/* ]]; then
+        continue
+    fi
+
+    if [[ ! -d "$home" ]]; then
+        continue
+    fi
+
+    user_ssh_directory="$home/.ssh"
+    authorized_keys_path="$user_ssh_directory/authorized_keys"
+
+    if [[ -s "$authorized_keys_path" ]]; then
+        echo "Found authorized SSH keys for: $username"
+        continue
+    fi
+
+    mkdir -p "$user_ssh_directory"
+
+    key_path="$user_ssh_directory/id_ed25519"
+
+    # Generated with no passphrase so this can run unattended. Ownership
+    # and permissions are normalized for every user later in this script.
+    # The private key still lives on this host - for real remote access,
+    # move it to the actual client machine and remove it from here.
+    if [[ ! -f "$key_path" ]]; then
+        ssh-keygen -t ed25519 -N '' -f "$key_path" -q
+    fi
+
+    cat "$key_path.pub" >> "$authorized_keys_path"
+
+    generated_key_users+=("$username")
+    echo "Generated and authorized a new SSH key for: $username"
+done < <(getent passwd)
 
 ###############################################################################
 # Create backup
@@ -125,7 +160,7 @@ sed -Ei \
     '/^[[:space:]]*Port[[:space:]]+[0-9]+[[:space:]]*($|#)/Id' \
     "$temporary_base"
 
-cat > "$temporary_block" <<'EOF'
+cat > "$temporary_block" <<EOF
 # BEGIN MANAGED SSH HARDENING
 
 # SSH protocol version 2 is the only version supported by modern OpenSSH.
@@ -135,7 +170,7 @@ cat > "$temporary_block" <<'EOF'
 # Network
 ###############################################################################
 
-Port 22
+Port $SSH_PORT
 
 ###############################################################################
 # Authentication
@@ -143,6 +178,8 @@ Port 22
 
 PermitRootLogin no
 PubkeyAuthentication yes
+AuthenticationMethods publickey
+AuthorizedKeysFile .ssh/authorized_keys
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 ChallengeResponseAuthentication no
@@ -189,6 +226,18 @@ GatewayPorts no
 X11Forwarding no
 X11UseLocalhost yes
 PermitTunnel no
+
+###############################################################################
+# Cryptography
+###############################################################################
+
+# Modern, strong algorithms only. If the installed OpenSSH is too old to
+# support these, "sshd -t" validation below will fail and the previous
+# configuration is restored automatically.
+KexAlgorithms curve25519-sha256,curve25519-sha256@libssh.org,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group-exchange-sha256
+Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com,aes256-ctr,aes192-ctr,aes128-ctr
+MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com,umac-128-etm@openssh.com
+HostKeyAlgorithms ssh-ed25519,rsa-sha2-512,rsa-sha2-256
 
 ###############################################################################
 # Other security settings
@@ -254,6 +303,86 @@ find "$SSH_DIR" \
     -exec chown root:root {} + \
     -exec chmod 644 {} +
 
+# Harden the Diffie-Hellman moduli file (Logjam mitigation): drop any group
+# smaller than 3071 bits. Only replace the file if filtering left at least
+# one group, so a malformed/empty result never wipes it out.
+if [[ -f "$SSH_DIR/moduli" ]]; then
+    temporary_moduli="$(mktemp)"
+
+    awk '$1 ~ /^#/ || $5 >= 3071 { print }' "$SSH_DIR/moduli" > "$temporary_moduli"
+
+    if [[ -s "$temporary_moduli" ]]; then
+        install \
+            --owner=root \
+            --group=root \
+            --mode=600 \
+            "$temporary_moduli" \
+            "$SSH_DIR/moduli"
+
+        echo "Weak (<3071-bit) Diffie-Hellman groups removed from $SSH_DIR/moduli"
+    else
+        echo "WARNING: Filtering $SSH_DIR/moduli left no groups; leaving file unchanged."
+    fi
+
+    rm -f "$temporary_moduli"
+fi
+
+###############################################################################
+# Secure related system-level files
+###############################################################################
+
+# Client-wide SSH configuration (applies to every user's outbound ssh client).
+if [[ -f "$SSH_DIR/ssh_config" ]]; then
+    chown root:root "$SSH_DIR/ssh_config"
+    chmod 644 "$SSH_DIR/ssh_config"
+fi
+
+if [[ -d "$SSH_DIR/ssh_config.d" ]]; then
+    chown root:root "$SSH_DIR/ssh_config.d"
+    chmod 755 "$SSH_DIR/ssh_config.d"
+
+    find "$SSH_DIR/ssh_config.d" \
+        -maxdepth 1 \
+        -type f \
+        -name '*.conf' \
+        -exec chown root:root {} + \
+        -exec chmod 644 {} +
+fi
+
+# PAM stack used by sshd ("UsePAM yes" above relies on this file's integrity).
+if [[ -f /etc/pam.d/sshd ]]; then
+    chown root:root /etc/pam.d/sshd
+    chmod 644 /etc/pam.d/sshd
+fi
+
+# Make sure OpenSSH packages aren't held back from security updates
+# (apt-mark hold can be used to silently block patches).
+if command -v apt-mark >/dev/null 2>&1; then
+    apt-mark unhold openssh-server openssh-client openssh-sftp-server >/dev/null 2>&1 || true
+    echo "Ensured OpenSSH packages are not held from updates."
+fi
+
+# systemd unit overrides for the SSH service. If writable by a non-root
+# user, these can replace ExecStart and fully compromise the service, so
+# their integrity matters as much as sshd_config itself. Ubuntu/Debian
+# name the unit "ssh.service"; RHEL-family systems use "sshd.service".
+for unit_override_dir in \
+    /etc/systemd/system/ssh.service.d \
+    /etc/systemd/system/sshd.service.d
+do
+    if [[ -d "$unit_override_dir" ]]; then
+        chown root:root "$unit_override_dir"
+        chmod 755 "$unit_override_dir"
+
+        find "$unit_override_dir" \
+            -maxdepth 1 \
+            -type f \
+            -name '*.conf' \
+            -exec chown root:root {} + \
+            -exec chmod 644 {} +
+    fi
+done
+
 ###############################################################################
 # Secure users' SSH directories and keys
 ###############################################################################
@@ -268,18 +397,43 @@ while IFS=: read -r username _ uid _ _ home shell; do
         continue
     fi
 
-    if [[ ! -d "$home/.ssh" ]]; then
+    if [[ ! -d "$home" ]]; then
         continue
     fi
 
     primary_group="$(id -gn "$username")"
-    user_ssh_directory="$home/.ssh"
 
-    # Home directory must not be writable by group or others.
+    # Home directory must not be writable by group or others, regardless of
+    # whether the user has an .ssh directory yet.
     chmod go-w "$home"
+
+    # Legacy trust/credential files. HostbasedAuthentication is disabled
+    # above so .rhosts/.shosts no longer grant SSH access, but they (and
+    # .netrc, which can hold plaintext credentials) are still a risk if
+    # readable by other users or used by other tools.
+    for legacy_file in .rhosts .shosts .netrc; do
+        legacy_path="$home/$legacy_file"
+
+        if [[ -f "$legacy_path" ]]; then
+            chown "$username:$primary_group" "$legacy_path"
+            chmod 600 "$legacy_path"
+            echo "WARNING: $legacy_path exists. Review and remove if not required."
+        fi
+    done
+
+    if [[ ! -d "$home/.ssh" ]]; then
+        continue
+    fi
+
+    user_ssh_directory="$home/.ssh"
 
     chown "$username:$primary_group" "$user_ssh_directory"
     chmod 700 "$user_ssh_directory"
+
+    # Defense in depth: strip all group/other access from everything under
+    # .ssh first. The specific chmod calls below re-open exactly the files
+    # (public keys, certs) that need to stay group/world readable.
+    find "$user_ssh_directory" -mindepth 1 -exec chmod go-rwx {} +
 
     # Sensitive SSH files.
     for filename in \
@@ -351,13 +505,62 @@ mapfile -t effective_ports < <(
 )
 
 if [[ ${#effective_ports[@]} -ne 1 ||
-      "${effective_ports[0]}" != "22" ]]; then
+      "${effective_ports[0]}" != "$SSH_PORT" ]]; then
 
-    echo "ERROR: SSH is not configured exclusively for port 22."
+    echo "ERROR: SSH is not configured exclusively for port $SSH_PORT."
     printf 'Detected ports: %s\n' "${effective_ports[*]:-none}"
 
     restore_backup
     exit 1
+fi
+
+###############################################################################
+# Configure firewall
+###############################################################################
+
+echo
+echo "Configuring firewall..."
+
+if command -v ufw >/dev/null 2>&1; then
+    # Explicit secure defaults: deny all inbound unless allowed below,
+    # allow all outbound.
+    ufw default deny incoming >/dev/null
+    ufw default allow outgoing >/dev/null
+
+    ufw allow "$SSH_PORT/tcp" >/dev/null
+    # Rate-limit new connections to slow down brute-force attempts.
+    ufw limit "$SSH_PORT/tcp" >/dev/null
+
+    if ! ufw status | grep -q '^Status: active'; then
+        ufw --force enable
+    fi
+
+    echo "ufw: default-deny incoming set; SSH (port $SSH_PORT) allowed and rate-limited."
+
+elif command -v firewall-cmd >/dev/null 2>&1; then
+    systemctl enable --now firewalld >/dev/null 2>&1 || true
+    firewall-cmd --permanent --add-service=ssh >/dev/null
+    firewall-cmd --reload >/dev/null
+
+    echo "firewalld: SSH service allowed; default zone denies unlisted inbound traffic."
+
+elif command -v nft >/dev/null 2>&1; then
+    nft add rule inet filter input tcp dport "$SSH_PORT" accept 2>/dev/null || true
+
+    echo "nftables: attempted to allow SSH (port $SSH_PORT)."
+    echo "Table/chain names and default policy vary by system; verify with: nft list ruleset"
+
+elif command -v iptables >/dev/null 2>&1; then
+    iptables -C INPUT -p tcp --dport "$SSH_PORT" -j ACCEPT 2>/dev/null || \
+        iptables -I INPUT -p tcp --dport "$SSH_PORT" -j ACCEPT
+
+    echo "iptables: SSH (port $SSH_PORT) ACCEPT rule ensured."
+    echo "This rule is not persistent; save it with iptables-persistent or an equivalent."
+    echo "Default chain policies were left unchanged; verify INPUT denies by default."
+
+else
+    echo "WARNING: No supported firewall manager found (ufw, firewalld, nft, iptables)."
+    echo "Manually restrict inbound access to port $SSH_PORT to trusted sources."
 fi
 
 ###############################################################################
@@ -395,13 +598,54 @@ if ! systemctl is-active --quiet "$ssh_service"; then
 fi
 
 ###############################################################################
+# Configure fail2ban (brute-force protection)
+###############################################################################
+
+echo
+echo "Configuring fail2ban for SSH..."
+
+if ! command -v fail2ban-client >/dev/null 2>&1; then
+    if command -v apt-get >/dev/null 2>&1; then
+        DEBIAN_FRONTEND=noninteractive apt-get install -y fail2ban >/dev/null 2>&1 || true
+    elif command -v dnf >/dev/null 2>&1; then
+        dnf install -y fail2ban >/dev/null 2>&1 || true
+    elif command -v yum >/dev/null 2>&1; then
+        yum install -y fail2ban >/dev/null 2>&1 || true
+    fi
+fi
+
+if command -v fail2ban-client >/dev/null 2>&1; then
+    mkdir -p /etc/fail2ban/jail.d
+
+    cat > /etc/fail2ban/jail.d/sshd-hardening.local <<EOF
+[sshd]
+enabled  = true
+port     = $SSH_PORT
+backend  = systemd
+maxretry = 4
+findtime = 600
+bantime  = 3600
+EOF
+
+    chown root:root /etc/fail2ban/jail.d/sshd-hardening.local
+    chmod 600 /etc/fail2ban/jail.d/sshd-hardening.local
+
+    systemctl enable --now fail2ban >/dev/null 2>&1 || systemctl restart fail2ban
+
+    echo "fail2ban: sshd jail enabled (maxretry=4, findtime=10m, bantime=1h)."
+else
+    echo "fail2ban could not be installed automatically (no supported package manager or no network access)."
+    echo "Install it manually for brute-force protection."
+fi
+
+###############################################################################
 # Display final settings
 ###############################################################################
 
 echo
 echo "SSH hardening completed successfully."
 echo "SSH service: $ssh_service"
-echo "SSH port: 22"
+echo "SSH port: $SSH_PORT"
 echo "Backup: $backup_directory/ssh"
 echo
 echo "Effective SSH settings:"
@@ -409,9 +653,18 @@ echo "============================================================"
 
 "$SSHD_BIN" -T -f "$SSHD_CONFIG" |
     grep -E \
-    '^(port|permitrootlogin|pubkeyauthentication|passwordauthentication|kbdinteractiveauthentication|permitemptypasswords|permituserenvironment|strictmodes|usepam|ignorerhosts|hostbasedauthentication|logingracetime|maxauthtries|maxsessions|maxstartups|clientaliveinterval|clientalivecountmax|allowagentforwarding|allowtcpforwarding|allowstreamlocalforwarding|gatewayports|x11forwarding|permitunnel|compression|usedns|printlastlog|loglevel) '
+    '^(port|permitrootlogin|pubkeyauthentication|authenticationmethods|authorizedkeysfile|passwordauthentication|kbdinteractiveauthentication|permitemptypasswords|permituserenvironment|strictmodes|usepam|ignorerhosts|hostbasedauthentication|logingracetime|maxauthtries|maxsessions|maxstartups|clientaliveinterval|clientalivecountmax|allowagentforwarding|allowtcpforwarding|allowstreamlocalforwarding|gatewayports|x11forwarding|permitunnel|compression|usedns|printlastlog|loglevel|kexalgorithms|ciphers|macs|hostkeyalgorithms) '
 
 echo "============================================================"
+
+if [[ ${#generated_key_users[@]} -gt 0 ]]; then
+    echo
+    echo "New passphrase-less SSH keys were generated for: ${generated_key_users[*]}"
+    echo "Private keys are at <home>/.ssh/id_ed25519 on this host."
+    echo "For real remote access, copy the private key to the actual client"
+    echo "machine and remove it from this server."
+fi
+
 echo
 echo "Keep your current SSH session open."
 echo "Test a second SSH connection using port 22 before logging out."
