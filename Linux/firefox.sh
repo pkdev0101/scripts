@@ -109,6 +109,8 @@ stigSettings=(
 
   # V-251566: Disable network prediction
   'user_pref("network.predictor.enabled", false);'
+  'user_pref("network.dns.disablePrefetch", true);'
+  'user_pref("network.prefetch-next", false);'
 
   # V-251559: Disable development tools (already in new settings)
   'user_pref("devtools.policy.disabled", true);'
@@ -137,13 +139,52 @@ stigSettings=(
   'user_pref("privacy.sanitize.sanitizeOnShutdown", true);' # Overrides STIG V-251562, V-252881
   'user_pref("privacy.clearOnShutdown.cookies", true);'
   'user_pref("privacy.clearOnShutdown.offlineApps", true);'
+  'user_pref("privacy.clearOnShutdown.history", true);'
+  'user_pref("privacy.clearOnShutdown.downloads", true);'
+  'user_pref("privacy.clearOnShutdown.cache", true);'
+  'user_pref("privacy.clearOnShutdown.sessions", true);'
+  'user_pref("privacy.clearOnShutdown.formdata", true);'
   'user_pref("privacy.sanitize.timeSpan", 0);'
   'user_pref("privacy.resistFingerprinting", true);'
   'user_pref("privacy.window.maxInnerWidth", 1600);'
   'user_pref("privacy.window.maxInnerHeight", 900);'
-  'user_pref("privacy.resistFingerprinting.letterboxing", false);'
+  # Letterboxing is RFP's companion window-size anti-fingerprinting feature;
+  # leaving it false while RFP is enabled above defeats that part of RFP.
+  'user_pref("privacy.resistFingerprinting.letterboxing", true);'
   'user_pref("privacy.resistFingerprinting.block_mozAddonManager", true);'
-  'user_pref("browser.link.open_newwindow.restriction", 0);'
+  # 0 removes ALL new-window restrictions (more permissive than Firefox's own
+  # default of 2); 2 forces new-window requests into tabs, which is the
+  # setting that actually helps against chromeless-popup phishing.
+  'user_pref("browser.link.open_newwindow.restriction", 2);'
+
+  # HTTPS-Only Mode: upgrade every connection to HTTPS, hard-fail if unavailable
+  'user_pref("dom.security.https_only_mode", true);'
+  'user_pref("dom.security.https_only_mode_ever_enabled", true);'
+
+  # Explicitly assert Safe Browsing protections (malware/phishing/downloads)
+  'user_pref("browser.safebrowsing.malware.enabled", true);'
+  'user_pref("browser.safebrowsing.phishing.enabled", true);'
+  'user_pref("browser.safebrowsing.downloads.enabled", true);'
+
+  # Block mixed HTTP content on HTTPS pages, including passive/display content
+  'user_pref("security.mixed_content.block_active_content", true);'
+  'user_pref("security.mixed_content.block_display_content", true);'
+
+  # Warn on non-HTTPS login forms and show punycode for IDNs (anti-phishing/homograph)
+  'user_pref("security.insecure_field_warning.contextual.enabled", true);'
+  'user_pref("network.IDN_show_punycode", true);'
+
+  # Block camera/mic/geolocation/notification prompts by default
+  'user_pref("permissions.default.camera", 2);'
+  'user_pref("permissions.default.microphone", 2);'
+  'user_pref("permissions.default.geo", 2);'
+  'user_pref("permissions.default.desktop-notification", 2);'
+
+  # Fully close the Shield/Normandy remote-experiments channel (complements
+  # app.shield.optoutstudies.enabled and toolkit.telemetry.enabled above)
+  'user_pref("app.normandy.enabled", false);'
+  'user_pref("app.normandy.api_url", "");'
+  'user_pref("datareporting.policy.dataSubmissionEnabled", false);'
 )
 
 # Create a temporary file for the updated user.js
