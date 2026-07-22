@@ -4,14 +4,66 @@
 # Run with:
 #   sudo bash simple_secure_permissions.sh
 
+if command -v tput >/dev/null 2>&1 && [[ -t 1 ]]; then
+    RED=$(tput setaf 1; tput bold)
+    YELLOW=$(tput setaf 3; tput bold)
+    RESET=$(tput sgr0)
+else
+    RED=""
+    YELLOW=""
+    RESET=""
+fi
+
+ERRLOG="/tmp/perms-sh-errors-$(date +%Y%m%d-%H%M%S).log"
+
+# On any error, log it and open an interactive shell in this window
+# instead of letting the script exit - which would otherwise close the
+# terminal outright when it was launched via a GUI "run in terminal" action.
+drop_to_shell() {
+    local msg="$1"
+    printf '%s | %s\n' "$(date '+%F %T')" "$msg" >> "$ERRLOG"
+    printf '%s\n' "${RED}${msg}${RESET}" >&2
+    echo "Full error log: $ERRLOG" >&2
+    echo "Dropping to an interactive shell so this window stays open - type 'exit' to close it." >&2
+    exec bash --norc -i
+}
+
+on_error() {
+    local exit_code=$? line_no="$1"
+    drop_to_shell "ERROR: command failed (exit $exit_code) at ${BASH_SOURCE[0]}:$line_no - last command: $BASH_COMMAND"
+}
+
+set -o errtrace
+trap 'on_error $LINENO' ERR
+
 if [[ $EUID -ne 0 ]]; then
-    echo "Run this script with sudo."
-    exit 1
+    drop_to_shell "ERROR: this script must be run as root - re-run with: sudo bash $0"
 fi
 
 echo "Creating a backup of important files..."
 BACKUP="/var/backups/permissions-$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$BACKUP"
+
+CHANGELOG="$BACKUP/permission-changes.log"
+: > "$CHANGELOG"
+
+# Apply owner/mode to $1, only touching disk and logging if something
+# actually changed. Records before/after state to $CHANGELOG.
+secure_path() {
+    local path="$1" owner="$2" mode="$3"
+    [[ -e "$path" ]] || return 0
+
+    local before after
+    before=$(stat -c '%U:%G %a' "$path" 2>/dev/null)
+    chown "$owner" "$path"
+    chmod "$mode" "$path"
+    after=$(stat -c '%U:%G %a' "$path" 2>/dev/null)
+
+    if [[ "$before" != "$after" ]]; then
+        echo "  $path: $before -> $after"
+        printf '%s | %s | before=%s | after=%s\n' "$(date '+%F %T')" "$path" "$before" "$after" >> "$CHANGELOG"
+    fi
+}
 
 for file in \
     /etc/passwd \
@@ -53,199 +105,108 @@ do
 done
 
 echo "Changing /etc/passwd permissions to 644"
-chown root:root /etc/passwd
-chmod 644 /etc/passwd
-ls -l /etc/passwd
+secure_path /etc/passwd root:root 644
 
 echo "Changing /etc/group permissions to 644"
-chown root:root /etc/group
-chmod 644 /etc/group
-ls -l /etc/group
+secure_path /etc/group root:root 644
 
 echo "Changing /etc/shadow permissions to 0000"
-if [[ -f /etc/shadow ]]; then
-    chown root:shadow /etc/shadow
-    chmod 0000 /etc/shadow
-    ls -l /etc/shadow
-fi
+secure_path /etc/shadow root:shadow 0000
 
 echo "Changing /etc/gshadow permissions to 640"
-if [[ -f /etc/gshadow ]]; then
-    chown root:shadow /etc/gshadow
-    chmod 640 /etc/gshadow
-    ls -l /etc/gshadow
-fi
+secure_path /etc/gshadow root:shadow 640
 
 echo "Securing backup account files"
-if [[ -f /etc/passwd- ]]; then
-    chown root:root /etc/passwd-
-    chmod 600 /etc/passwd-
-fi
-
-if [[ -f /etc/group- ]]; then
-    chown root:root /etc/group-
-    chmod 600 /etc/group-
-fi
-
-if [[ -f /etc/shadow- ]]; then
-    chown root:shadow /etc/shadow-
-    chmod 640 /etc/shadow-
-fi
-
-if [[ -f /etc/gshadow- ]]; then
-    chown root:shadow /etc/gshadow-
-    chmod 640 /etc/gshadow-
-fi
+secure_path /etc/passwd- root:root 600
+secure_path /etc/group- root:root 600
+secure_path /etc/shadow- root:shadow 640
+secure_path /etc/gshadow- root:shadow 640
 
 echo "Changing GRUB permissions"
-if [[ -f /boot/grub/grub.cfg ]]; then
-    chown root:root /boot/grub/grub.cfg
-    chmod 600 /boot/grub/grub.cfg
-    ls -l /boot/grub/grub.cfg
-fi
-
-if [[ -f /etc/default/grub ]]; then
-    chown root:root /etc/default/grub
-    chmod 644 /etc/default/grub
-fi
+secure_path /boot/grub/grub.cfg root:root 600
+secure_path /etc/default/grub root:root 644
 
 echo "Changing sysctl permissions"
-if [[ -f /etc/sysctl.conf ]]; then
-    chown root:root /etc/sysctl.conf
-    chmod 644 /etc/sysctl.conf
-    ls -l /etc/sysctl.conf
-fi
+secure_path /etc/sysctl.conf root:root 644
 
 echo "Securing SSH configuration"
-if [[ -f /etc/ssh/sshd_config ]]; then
-    chown root:root /etc/ssh/sshd_config
-    chmod 600 /etc/ssh/sshd_config
-    ls -l /etc/ssh/sshd_config
-fi
+secure_path /etc/ssh/sshd_config root:root 600
 
 echo "Securing SSH private host keys"
-find /etc/ssh -maxdepth 1 -type f \
-    -name 'ssh_host_*_key' \
-    ! -name '*.pub' \
-    -exec chown root:root {} \; \
-    -exec chmod 600 {} \;
+while IFS= read -r -d '' f; do
+    secure_path "$f" root:root 600
+done < <(find /etc/ssh -maxdepth 1 -type f -name 'ssh_host_*_key' ! -name '*.pub' -print0 2>/dev/null)
 
 echo "Securing SSH public host keys"
-find /etc/ssh -maxdepth 1 -type f \
-    -name 'ssh_host_*_key.pub' \
-    -exec chown root:root {} \; \
-    -exec chmod 644 {} \;
+while IFS= read -r -d '' f; do
+    secure_path "$f" root:root 644
+done < <(find /etc/ssh -maxdepth 1 -type f -name 'ssh_host_*_key.pub' -print0 2>/dev/null)
 
 echo "Securing sudo configuration"
-if [[ -f /etc/sudoers ]]; then
-    chown root:root /etc/sudoers
-    chmod 440 /etc/sudoers
-fi
+secure_path /etc/sudoers root:root 440
 
 if [[ -d /etc/sudoers.d ]]; then
-    chown root:root /etc/sudoers.d
-    chmod 755 /etc/sudoers.d
-
-    find /etc/sudoers.d -maxdepth 1 -type f \
-        -exec chown root:root {} \; \
-        -exec chmod 440 {} \;
+    secure_path /etc/sudoers.d root:root 755
+    while IFS= read -r -d '' f; do
+        secure_path "$f" root:root 440
+    done < <(find /etc/sudoers.d -maxdepth 1 -type f -print0 2>/dev/null)
 fi
 
 echo "Securing PAM configuration"
 if [[ -d /etc/pam.d ]]; then
-    chown root:root /etc/pam.d
-    chmod 755 /etc/pam.d
-
-    find /etc/pam.d -maxdepth 1 -type f \
-        -exec chown root:root {} \; \
-        -exec chmod 644 {} \;
+    secure_path /etc/pam.d root:root 755
+    while IFS= read -r -d '' f; do
+        secure_path "$f" root:root 644
+    done < <(find /etc/pam.d -maxdepth 1 -type f -print0 2>/dev/null)
 fi
 
 echo "Securing service configuration files"
-if [[ -f /etc/samba/smb.conf ]]; then
-    chown root:root /etc/samba/smb.conf
-    chmod 644 /etc/samba/smb.conf
-fi
-
-if [[ -f /etc/vsftpd.conf ]]; then
-    chown root:root /etc/vsftpd.conf
-    chmod 600 /etc/vsftpd.conf
-fi
-
-if [[ -d /srv/ftp ]]; then
-    chown root:root /srv/ftp
-    chmod 755 /srv/ftp
-fi
-
-if [[ -d /etc/apparmor ]]; then
-    chown root:root /etc/apparmor
-    chmod 755 /etc/apparmor
-fi
-
-if [[ -d /etc/apparmor.d ]]; then
-    chown root:root /etc/apparmor.d
-    chmod 755 /etc/apparmor.d
-fi
+secure_path /etc/samba/smb.conf root:root 644
+secure_path /etc/vsftpd.conf root:root 600
+secure_path /srv/ftp root:root 755
+secure_path /etc/apparmor root:root 755
+secure_path /etc/apparmor.d root:root 755
 
 echo "Securing the snakeoil private key"
 if [[ -f /etc/ssl/private/ssl-cert-snakeoil.key ]]; then
     if getent group ssl-cert >/dev/null 2>&1; then
-        chown root:ssl-cert /etc/ssl/private/ssl-cert-snakeoil.key
+        snakeoilOwner="root:ssl-cert"
     else
-        chown root:root /etc/ssl/private/ssl-cert-snakeoil.key
+        snakeoilOwner="root:root"
     fi
-
-    chmod 640 /etc/ssl/private/ssl-cert-snakeoil.key
+    secure_path /etc/ssl/private/ssl-cert-snakeoil.key "$snakeoilOwner" 640
 fi
 
 echo "Securing audit logs only"
 if [[ -d /var/log/audit ]]; then
-    chown root:root /var/log/audit
-    chmod 750 /var/log/audit
-
-    find /var/log/audit -maxdepth 1 -type f \
-        -exec chown root:root {} \; \
-        -exec chmod 600 {} \;
+    secure_path /var/log/audit root:root 750
+    while IFS= read -r -d '' f; do
+        secure_path "$f" root:root 600
+    done < <(find /var/log/audit -maxdepth 1 -type f -print0 2>/dev/null)
 fi
-
 
 echo "Securing gedit"
-if [[ -f /usr/bin/gedit ]]; then
-    chown root:root /usr/bin/gedit
-    chmod 755 /usr/bin/gedit
-    ls -l /usr/bin/gedit
-fi
+secure_path /usr/bin/gedit root:root 755
 
 echo "Securing cron configuration"
 # /etc/cron.d is a directory. It needs execute permission, so use 700
 # for the directory and 600 for the files inside it.
 if [[ -d /etc/cron.d ]]; then
-    chown root:root /etc/cron.d
-    chmod 700 /etc/cron.d
-
-    find /etc/cron.d -maxdepth 1 -type f \
-        -exec chown root:root {} \; \
-        -exec chmod 600 {} \;
+    secure_path /etc/cron.d root:root 700
+    while IFS= read -r -d '' f; do
+        secure_path "$f" root:root 600
+    done < <(find /etc/cron.d -maxdepth 1 -type f -print0 2>/dev/null)
 fi
 
-if [[ -f /etc/crontab ]]; then
-    chown root:root /etc/crontab
-    chmod 600 /etc/crontab
-fi
-
-if [[ -f /etc/anacrontab ]]; then
-    chown root:root /etc/anacrontab
-    chmod 600 /etc/anacrontab
-fi
+secure_path /etc/crontab root:root 600
+secure_path /etc/anacrontab root:root 600
 
 for directory in /etc/cron.hourly /etc/cron.daily /etc/cron.weekly /etc/cron.monthly; do
     if [[ -d "$directory" ]]; then
-        chown root:root "$directory"
-        chmod 755 "$directory"
-
-        find "$directory" -maxdepth 1 -type f \
-            -exec chown root:root {} \; \
-            -exec chmod 755 {} \;
+        secure_path "$directory" root:root 755
+        while IFS= read -r -d '' f; do
+            secure_path "$f" root:root 755
+        done < <(find "$directory" -maxdepth 1 -type f -print0 2>/dev/null)
     fi
 done
 
@@ -266,61 +227,124 @@ for file in \
     /etc/shells \
     /etc/environment
 do
-    if [[ -f "$file" ]]; then
-        chown root:root "$file"
-        chmod 644 "$file"
-    fi
+    secure_path "$file" root:root 644
 done
 
 echo "Securing restricted configuration files"
-if [[ -f /etc/security/access.conf ]]; then
-    chown root:root /etc/security/access.conf
-    chmod 600 /etc/security/access.conf
-fi
+secure_path /etc/security/access.conf root:root 600
 
 for file in /etc/cron.allow /etc/cron.deny /etc/at.allow /etc/at.deny; do
-    if [[ -f "$file" ]]; then
-        chown root:root "$file"
-        chmod 600 "$file"
-    fi
+    secure_path "$file" root:root 600
 done
 
 echo "Checking for executable files not owned by root"
-find /bin /sbin /usr/bin /usr/sbin /usr/local/sbin \
+FOUND_NONROOT_EXEC=$(find /bin /sbin /usr/bin /usr/sbin /usr/local/sbin \
     -xdev -type f ! -user root \
-    -exec stat -c "%n %U:%G %a" {} \; 2>/dev/null
+    -exec stat -c "%n %U:%G %a" {} \; 2>/dev/null) || true
+[ -n "$FOUND_NONROOT_EXEC" ] && echo "$FOUND_NONROOT_EXEC"
+
+echo "Checking system directories for files owned by non-system (regular login) users"
+echo "(a human-owned file under /etc, /bin, /usr, /lib, /boot, /opt or /root often means"
+echo " it was dropped there without going through a package manager - investigate it)"
+UID_MIN=$(awk '/^UID_MIN/ {print $2}' /etc/login.defs 2>/dev/null) || true
+UID_MIN=${UID_MIN:-1000}
+FOUND_NONSYSTEM_OWNER=$(find /etc /bin /sbin /usr /lib /lib64 /boot /opt /root \
+    -xdev -type f -uid "+$((UID_MIN - 1))" ! -uid 65534 \
+    -printf '%TY-%Tm-%Td %TH:%TM  %-10u  %m  %p\n' 2>/dev/null | sort) || true
+[ -n "$FOUND_NONSYSTEM_OWNER" ] && echo "$FOUND_NONSYSTEM_OWNER"
+
+echo "Checking for SUID files (privilege escalation risk - review each one)"
+FOUND_SUID=$(find / -xdev -type f -perm -4000 -exec stat -c "%n %U:%G %a" {} \; 2>/dev/null) || true
+if [ -n "$FOUND_SUID" ]; then
+    printf '%s\n' "$FOUND_SUID" | while IFS= read -r line; do printf '%sSUID  %s%s\n' "$RED" "$line" "$RESET"; done
+fi
+
+echo "Checking for SGID files (privilege escalation risk - review each one)"
+FOUND_SGID=$(find / -xdev -type f -perm -2000 -exec stat -c "%n %U:%G %a" {} \; 2>/dev/null) || true
+if [ -n "$FOUND_SGID" ]; then
+    printf '%s\n' "$FOUND_SGID" | while IFS= read -r line; do printf '%sSGID  %s%s\n' "$YELLOW" "$line" "$RESET"; done
+fi
 
 echo "Checking for executable files writable by group or others"
-find /bin /sbin /usr/bin /usr/sbin /usr/local/sbin \
+FOUND_WRITABLE_EXEC=$(find /bin /sbin /usr/bin /usr/sbin /usr/local/sbin \
     -xdev -type f -perm /022 \
-    -exec stat -c "%n %U:%G %a" {} \; 2>/dev/null
+    -exec stat -c "%n %U:%G %a" {} \; 2>/dev/null) || true
+[ -n "$FOUND_WRITABLE_EXEC" ] && echo "$FOUND_WRITABLE_EXEC"
 
 echo "Checking for writable library files"
-find /lib /lib64 /usr/lib \
+FOUND_WRITABLE_LIB=$(find /lib /lib64 /usr/lib \
     -xdev -type f -perm /022 \
-    -exec stat -c "%n %U:%G %a" {} \; 2>/dev/null
+    -exec stat -c "%n %U:%G %a" {} \; 2>/dev/null) || true
+[ -n "$FOUND_WRITABLE_LIB" ] && echo "$FOUND_WRITABLE_LIB"
 
 echo "Checking for overly permissive log files"
-find /var/log -xdev -type f -perm /0137 \
+FOUND_PERMISSIVE_LOG=$(find /var/log -xdev -type f -perm /0137 \
     ! -name 'wtmp' \
     ! -name 'btmp' \
     ! -name 'lastlog' \
-    -exec stat -c "%n %U:%G %a" {} \; 2>/dev/null
+    -exec stat -c "%n %U:%G %a" {} \; 2>/dev/null) || true
+[ -n "$FOUND_PERMISSIVE_LOG" ] && echo "$FOUND_PERMISSIVE_LOG"
 
 echo "Checking SSH configuration"
 if command -v sshd >/dev/null 2>&1; then
-    sshd -t
+    sshd -t || true
 fi
 
 echo "Checking sudo configuration"
 if command -v visudo >/dev/null 2>&1; then
-    visudo -cf /etc/sudoers
+    visudo -cf /etc/sudoers || true
 fi
 
 echo "Done."
-echo "Backup saved in: $BACKUP"
+echo "Backup of original files saved in: $BACKUP"
+echo "Log of every permission/ownership change (before -> after) saved in: $CHANGELOG"
 echo
 echo "IMPORTANT:"
 echo "- This script does NOT disable /bin/su or /usr/bin/ldd."
 echo "- This script does NOT recursively chmod all of /var/log."
 echo "- This script does NOT recursively chmod the /etc/pam.d directory to 644."
+
+# ----------------------------------------------------------------------
+# Final summary: pull every "highly permissive" finding from the checks
+# above into one boxed, color-highlighted report so it can't be missed
+# scrolling past in the rest of the script's output.
+# ----------------------------------------------------------------------
+count_lines() { [ -z "$1" ] && echo 0 || printf '%s\n' "$1" | grep -c .; }
+
+FINDINGS_TOTAL=$(( \
+    $(count_lines "$FOUND_SUID") + \
+    $(count_lines "$FOUND_SGID") + \
+    $(count_lines "$FOUND_NONROOT_EXEC") + \
+    $(count_lines "$FOUND_NONSYSTEM_OWNER") + \
+    $(count_lines "$FOUND_WRITABLE_EXEC") + \
+    $(count_lines "$FOUND_WRITABLE_LIB") + \
+    $(count_lines "$FOUND_PERMISSIVE_LOG") \
+))
+
+print_finding_block() {
+    local title="$1" content="$2" color="$3"
+    local n
+    n=$(count_lines "$content")
+    [ "$n" -eq 0 ] && return 0
+    printf '%s[ %d ] %s%s\n' "$color" "$n" "$title" "$RESET"
+    printf '%s\n' "$content" | sed 's/^/      /'
+    echo
+}
+
+BAR="=============================================================="
+echo
+echo "$BAR"
+if [ "$FINDINGS_TOTAL" -eq 0 ]; then
+    printf '  %sNo highly permissive or unexpected files found.%s\n' "$YELLOW" "$RESET"
+else
+    printf '  %s/!\\ %d HIGH-RISK FINDING(S) NEED REVIEW /!\\%s\n' "$RED" "$FINDINGS_TOTAL" "$RESET"
+fi
+echo "$BAR"
+print_finding_block "SUID files"                                         "$FOUND_SUID"            "$RED"
+print_finding_block "SGID files"                                         "$FOUND_SGID"            "$YELLOW"
+print_finding_block "Executables not owned by root"                      "$FOUND_NONROOT_EXEC"    "$RED"
+print_finding_block "Files in system dirs owned by non-system users"     "$FOUND_NONSYSTEM_OWNER" "$YELLOW"
+print_finding_block "Executables writable by group/other"                "$FOUND_WRITABLE_EXEC"   "$RED"
+print_finding_block "Library files writable by group/other"              "$FOUND_WRITABLE_LIB"    "$RED"
+print_finding_block "Overly permissive log files"                        "$FOUND_PERMISSIVE_LOG"  "$YELLOW"
+echo "$BAR"
