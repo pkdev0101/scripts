@@ -108,6 +108,18 @@ grep -niE 'NO_PUBKEY|is not signed|could not be verified|untrusted' "$BACKUP/apt
 echo "Any signature warnings above indicate a broken or malicious repo."
 
 echo "======================"
+echo "Ensuring debsums is installed (needed for the content/config integrity checks below)"
+if ! command -v debsums >/dev/null 2>&1; then
+    echo "debsums not found - installing it now"
+    sudo apt-get install -y debsums
+fi
+if command -v debsums >/dev/null 2>&1; then
+    echo "debsums is available: $(command -v debsums)"
+else
+    echo "debsums install failed - integrity/config-drift checks below will be skipped"
+fi
+
+echo "======================"
 echo "Verifying installed package integrity against dpkg checksums"
 MODIFIED_LOG="$BACKUP/debsums-modified.log"
 MODIFIED_COUNT=0
@@ -132,7 +144,7 @@ if command -v debsums >/dev/null 2>&1; then
     fi
     echo "Full list saved to $MODIFIED_LOG"
 else
-    echo "debsums not installed - install it via packages.sh, then re-run this script to verify package integrity"
+    echo "debsums still not available - skipping package content integrity check"
 fi
 echo "A file listed above was changed after its package was installed - investigate unexpected entries."
 
@@ -165,7 +177,7 @@ if command -v debsums >/dev/null 2>&1; then
     echo "Full list saved to $CONFIG_LOG"
     echo "A changed conffile is often EXPECTED (e.g. a hardened sshd_config) - review, don't assume compromise."
 else
-    echo "debsums not installed - install it via packages.sh, then re-run this script to check configuration files"
+    echo "debsums still not available - skipping configuration file drift check"
 fi
 
 echo "======================"
