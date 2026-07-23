@@ -186,6 +186,6 @@ sudo echo "net.ipv6.conf.default.accept_ra=0" >> $sysctl_path
 sudo echo "net.ipv4.tcp_dsack=0" >> $sysctl_path
 sudo echo "net.ipv4.tcp_fack=0" >> $sysctl_path
 
-sudo sysctl -p
+sudo sysctl --system
 
 echo "Settings above applied"
