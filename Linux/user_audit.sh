@@ -1,0 +1,377 @@
+#!/bin/bash
+#
+# user_audit.sh - Read-only user/group account security audit.
+#
+# Reports on UIDs, GIDs, shells, and root-login surface. Makes no
+# changes to any account, file, or group - purely informational.
+# For interactive creation/locking/deletion of accounts against an
+# authorized users/admins list, see linux-users.sh instead.
+
+set -u
+
+if [[ $EUID -ne 0 ]]; then
+    echo "ERROR: this script must be run as root (it needs to read /etc/shadow)." >&2
+    echo "Re-run with: sudo bash $0" >&2
+    exit 1
+fi
+
+if command -v tput >/dev/null 2>&1 && [[ -t 1 ]]; then
+    RED=$(tput setaf 1; tput bold)
+    YELLOW=$(tput setaf 3; tput bold)
+    RESET=$(tput sgr0)
+else
+    RED=""
+    YELLOW=""
+    RESET=""
+fi
+
+UID_MIN=$(awk '/^UID_MIN/ {print $2}' /etc/login.defs 2>/dev/null)
+UID_MIN=${UID_MIN:-1000}
+UID_MAX=$(awk '/^UID_MAX/ {print $2}' /etc/login.defs 2>/dev/null)
+UID_MAX=${UID_MAX:-60000}
+
+count_lines() { [ -z "$1" ] && echo 0 || printf '%s\n' "$1" | grep -c .; }
+
+echo "======================"
+echo "User/group account audit"
+echo "Local human UID range: $UID_MIN-$UID_MAX"
+echo "======================"
+
+echo
+echo "======================"
+echo "Full account listing: name, uid, gid, shell, home"
+printf "%-20s %-8s %-8s %-25s %s\n" "USER" "UID" "GID" "SHELL" "HOME"
+printf "%-20s %-8s %-8s %-25s %s\n" "--------------------" "--------" "--------" "-------------------------" "----"
+awk -F: '{printf "%-20s %-8s %-8s %-25s %s\n", $1, $3, $4, $7, $6}' /etc/passwd
+
+echo
+echo "======================"
+echo "Checking for UID 0 accounts other than root"
+UID0_FOUND=$(awk -F: '$3 == 0 && $1 != "root" {print $1}' /etc/passwd)
+if [ -n "$UID0_FOUND" ]; then
+    printf '%s' "$UID0_FOUND" | while IFS= read -r u; do
+        echo "${RED}CRITICAL: $u has UID 0 (root-equivalent)${RESET}"
+    done
+else
+    echo "No non-root UID 0 accounts found."
+fi
+
+echo
+echo "======================"
+echo "Checking for duplicate UIDs"
+DUP_UIDS=$(awk -F: '{print $3}' /etc/passwd | sort | uniq -d)
+if [ -n "$DUP_UIDS" ]; then
+    while IFS= read -r dup_uid; do
+        [ -z "$dup_uid" ] && continue
+        names=$(awk -F: -v u="$dup_uid" '$3 == u {print $1}' /etc/passwd | tr '\n' ' ')
+        echo "${RED}Duplicate UID $dup_uid shared by: $names${RESET}"
+    done <<< "$DUP_UIDS"
+else
+    echo "No duplicate UIDs found."
+fi
+
+echo
+echo "======================"
+echo "Checking for duplicate GIDs"
+DUP_GIDS=$(awk -F: '{print $3}' /etc/group | sort | uniq -d)
+if [ -n "$DUP_GIDS" ]; then
+    while IFS= read -r dup_gid; do
+        [ -z "$dup_gid" ] && continue
+        names=$(awk -F: -v g="$dup_gid" '$3 == g {print $1}' /etc/group | tr '\n' ' ')
+        echo "${YELLOW}Duplicate GID $dup_gid shared by: $names${RESET}"
+    done <<< "$DUP_GIDS"
+else
+    echo "No duplicate GIDs found."
+fi
+
+echo
+echo "======================"
+echo "Checking for duplicate usernames in /etc/passwd"
+DUP_NAMES=$(awk -F: '{print $1}' /etc/passwd | sort | uniq -d)
+if [ -n "$DUP_NAMES" ]; then
+    echo "${RED}Duplicate usernames found: $(printf '%s' "$DUP_NAMES" | tr '\n' ' ')${RESET}"
+else
+    echo "No duplicate usernames found."
+fi
+
+echo
+echo "======================"
+echo "Checking for accounts with an empty password field (no password required)"
+EMPTY_PASS=$(sudo awk -F: '$2 == "" {print $1}' /etc/shadow)
+if [ -n "$EMPTY_PASS" ]; then
+    printf '%s' "$EMPTY_PASS" | while IFS= read -r u; do
+        echo "${RED}CRITICAL: $u has an empty password field - no password needed to log in${RESET}"
+    done
+else
+    echo "No accounts with an empty password field."
+fi
+
+echo
+echo "======================"
+echo "Checking for system/service accounts (UID < $UID_MIN) with an interactive shell"
+BAD_SYS_SHELLS=$(awk -F: -v min="$UID_MIN" '
+    $3 < min && $1 != "root" && $7 !~ /(nologin|false|sync)$/ {print $1":"$3":"$7}
+' /etc/passwd)
+if [ -n "$BAD_SYS_SHELLS" ]; then
+    printf '%s\n' "$BAD_SYS_SHELLS" | while IFS=: read -r u u_uid u_shell; do
+        [ -z "$u" ] && continue
+        echo "${YELLOW}$u (uid=$u_uid) is a system account with login shell $u_shell - expected nologin/false${RESET}"
+    done
+else
+    echo "No system accounts with an unexpected interactive shell."
+fi
+
+echo
+echo "======================"
+echo "Checking for login shells not listed in /etc/shells"
+BAD_SHELLS=$(awk -F: '
+    $7 !~ /(nologin|false|sync|shutdown|halt)$/ {print $1":"$7}
+' /etc/passwd | while IFS=: read -r u shell; do
+    [ -z "$shell" ] && continue
+    if ! grep -Fxq "$shell" /etc/shells 2>/dev/null; then
+        echo "$u:$shell"
+    fi
+done)
+if [ -n "$BAD_SHELLS" ]; then
+    printf '%s\n' "$BAD_SHELLS" | while IFS=: read -r u shell; do
+        [ -z "$u" ] && continue
+        echo "${YELLOW}$u has shell '$shell', which is not listed in /etc/shells${RESET}"
+    done
+else
+    echo "All login shells are listed in /etc/shells."
+fi
+
+echo
+echo "======================"
+echo "Checking for dangling or suspicious login shell paths (possible backdoor)"
+SUSPICIOUS_SHELLS=$(awk -F: '
+    $7 !~ /(nologin|false|sync|shutdown|halt)$/ {print $1":"$7}
+' /etc/passwd | while IFS=: read -r u shell; do
+    [ -z "$shell" ] && continue
+    if [ ! -x "$shell" ]; then
+        echo "$u:$shell:missing-or-not-executable"
+    elif [[ "$shell" == /tmp/* || "$shell" == /var/tmp/* || "$shell" == /dev/shm/* || "$shell" == /home/* || "$shell" == /root/* ]]; then
+        echo "$u:$shell:non-standard-location"
+    fi
+done)
+if [ -n "$SUSPICIOUS_SHELLS" ]; then
+    printf '%s\n' "$SUSPICIOUS_SHELLS" | while IFS=: read -r u shell reason; do
+        [ -z "$u" ] && continue
+        echo "${RED}CRITICAL: $u has shell '$shell' ($reason) - classic backdoor pattern${RESET}"
+    done
+else
+    echo "No dangling or suspiciously-located login shells found."
+fi
+
+echo
+echo "======================"
+echo "Checking for group passwords set via gpasswd (newgrp backdoor)"
+echo "(a set group password lets ANY user who knows it join that group via 'newgrp',"
+echo " bypassing normal membership entirely - groups should never have one set)"
+GROUP_PASSWORDS=$(sudo awk -F: '$2 != "" && $2 != "!" && $2 != "*" && $2 != "!!" {print $1}' /etc/gshadow 2>/dev/null)
+if [ -n "$GROUP_PASSWORDS" ]; then
+    printf '%s' "$GROUP_PASSWORDS" | while IFS= read -r g; do
+        echo "${RED}CRITICAL: group '$g' has a password set in /etc/gshadow${RESET}"
+    done
+else
+    echo "No groups have a password set."
+fi
+
+echo
+echo "======================"
+echo "Checking for primary GIDs with no matching group (dangling group reference)"
+DANGLING_GID=$(awk -F: '{print $1":"$4}' /etc/passwd | while IFS=: read -r u gid; do
+    [ -z "$gid" ] && continue
+    getent group "$gid" >/dev/null 2>&1 || echo "$u:$gid"
+done)
+if [ -n "$DANGLING_GID" ]; then
+    printf '%s\n' "$DANGLING_GID" | while IFS=: read -r u gid; do
+        [ -z "$u" ] && continue
+        echo "${RED}$u has primary GID $gid, which does not exist in /etc/group${RESET}"
+    done
+else
+    echo "No dangling primary group references found."
+fi
+
+echo
+echo "======================"
+echo "Checking human user home directories (missing, /, world-writable, or wrong owner)"
+HOME_ISSUES=$(awk -F: -v min="$UID_MIN" -v max="$UID_MAX" '
+    $3 >= min && $3 <= max && $1 != "nobody" {print $1":"$6}
+' /etc/passwd | while IFS=: read -r u home; do
+    [ -z "$u" ] && continue
+    if [ -z "$home" ] || [ "$home" = "/" ] || [ ! -d "$home" ]; then
+        echo "$u:$home:missing-or-invalid"
+        continue
+    fi
+    owner=$(stat -c '%U' "$home" 2>/dev/null)
+    if [ "$owner" != "$u" ]; then
+        echo "$u:$home:owned-by-$owner"
+    fi
+    if [ -n "$(find "$home" -maxdepth 0 -perm -0002 2>/dev/null)" ]; then
+        echo "$u:$home:world-writable"
+    fi
+done)
+if [ -n "$HOME_ISSUES" ]; then
+    printf '%s\n' "$HOME_ISSUES" | while IFS=: read -r u home issue; do
+        [ -z "$u" ] && continue
+        echo "${YELLOW}$u: $home - $issue${RESET}"
+    done
+else
+    echo "No home directory issues found."
+fi
+
+echo
+echo "======================"
+echo "Listing SSH authorized_keys per home directory (review each key - a planted key here"
+echo "is one of the most common real-world persistence backdoors)"
+AUTHKEYS_LIST=$(awk -F: -v min="$UID_MIN" -v max="$UID_MAX" '
+    $3 >= min && $3 <= max && $1 != "nobody" {print $1":"$6}
+' /etc/passwd | while IFS=: read -r u home; do
+    [ -z "$u" ] && continue
+    keyfile="$home/.ssh/authorized_keys"
+    [ -f "$keyfile" ] || continue
+    awk -v u="$u" -v f="$keyfile" '{ if (NF >= 2) print u":"f":"$1" "$2" "(NF >= 3 ? $3 : "(no comment)") }' "$keyfile" 2>/dev/null
+done)
+if [ -n "$AUTHKEYS_LIST" ]; then
+    printf '%s\n' "$AUTHKEYS_LIST" | while IFS=: read -r u keyfile key; do
+        [ -z "$u" ] && continue
+        echo "$u ($keyfile): $key"
+    done
+else
+    echo "No authorized_keys files found under any human user's home directory."
+fi
+
+echo
+echo "======================"
+echo "Checking for legacy trust files (.rhosts, hosts.equiv, .forward - old-school backdoors)"
+TRUST_FILES=$(
+    { [ -f /etc/hosts.equiv ] && echo "/etc/hosts.equiv"; } 2>/dev/null
+    awk -F: -v min="$UID_MIN" -v max="$UID_MAX" '
+        $3 >= min && $3 <= max && $1 != "nobody" {print $6}
+    ' /etc/passwd | while IFS= read -r home; do
+        [ -z "$home" ] && continue
+        for f in "$home/.rhosts" "$home/.shosts" "$home/.forward"; do
+            [ -e "$f" ] && echo "$f"
+        done
+    done
+)
+if [ -n "$TRUST_FILES" ]; then
+    printf '%s\n' "$TRUST_FILES" | while IFS= read -r f; do
+        [ -z "$f" ] && continue
+        echo "${RED}CRITICAL: legacy trust file present: $f${RESET}"
+    done
+else
+    echo "No legacy trust files found."
+fi
+
+echo
+echo "======================"
+echo "Checking for per-user crontabs (persistence mechanism - review each one)"
+CRONTAB_HITS=$(
+    if [ -d /var/spool/cron/crontabs ]; then
+        find /var/spool/cron/crontabs -maxdepth 1 -type f 2>/dev/null
+    elif [ -d /var/spool/cron ]; then
+        find /var/spool/cron -maxdepth 1 -type f 2>/dev/null
+    fi
+)
+if [ -n "$CRONTAB_HITS" ]; then
+    printf '%s\n' "$CRONTAB_HITS" | while IFS= read -r f; do
+        [ -z "$f" ] && continue
+        owner=$(basename "$f")
+        echo "${YELLOW}$owner has a crontab ($f) - contents:${RESET}"
+        sed 's/^/    /' "$f" 2>/dev/null
+    done
+else
+    echo "No per-user crontabs found."
+fi
+
+echo
+echo "======================"
+echo "Root login surface"
+echo "--- Root password status ---"
+passwd -S root 2>/dev/null
+echo "--- SSH PermitRootLogin (config file) ---"
+grep -rniE '^\s*PermitRootLogin' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null
+if command -v sshd >/dev/null 2>&1; then
+    echo "--- SSH PermitRootLogin (effective, after all includes/defaults) ---"
+    sshd -T 2>/dev/null | grep -i '^permitrootlogin' || true
+fi
+echo "--- /etc/securetty (consoles root may log into directly; missing file = no restriction on some PAM configs) ---"
+if [ -f /etc/securetty ]; then
+    cat /etc/securetty
+else
+    echo "/etc/securetty not present."
+fi
+
+echo
+echo "======================"
+echo "Administrative group membership (sudo, admin, wheel)"
+for group in sudo admin wheel; do
+    if getent group "$group" >/dev/null 2>&1; then
+        echo "--- $group ---"
+        getent group "$group"
+    fi
+done
+
+echo
+echo "======================"
+echo "Checking membership in root-equivalent groups (root, shadow, disk, docker, lxd)"
+echo "(docker/lxd/disk membership is effectively root - it allows mounting the host"
+echo " filesystem or raw disk access from an unprivileged-looking account)"
+ROOT_EQUIV_HITS=$(for group in root shadow disk docker lxd; do
+    getent group "$group" >/dev/null 2>&1 || continue
+    members=$(getent group "$group" | awk -F: '{print $4}')
+    [ -n "$members" ] || continue
+    echo "$members" | tr ',' '\n' | sed '/^$/d' | while IFS= read -r m; do
+        echo "$group:$m"
+    done
+done)
+if [ -n "$ROOT_EQUIV_HITS" ]; then
+    printf '%s\n' "$ROOT_EQUIV_HITS" | while IFS=: read -r group member; do
+        [ -z "$member" ] && continue
+        echo "${RED}CRITICAL: $member is a member of root-equivalent group '$group'${RESET}"
+    done
+else
+    echo "No members found in root-equivalent groups."
+fi
+
+echo
+echo "======================"
+echo "Password aging (human users)"
+awk -F: -v min="$UID_MIN" -v max="$UID_MAX" '
+    $3 >= min && $3 <= max && $1 != "nobody" {print $1}
+' /etc/passwd | while IFS= read -r u; do
+    echo "--- $u ---"
+    chage -l -- "$u" 2>/dev/null | grep -E '^(Password expires|Maximum number of days between password change|Minimum number of days between password change|Number of days of warning before password expires)'
+done
+
+echo
+echo "======================"
+echo "Account database consistency (pwck / grpck)"
+pwck -r 2>&1 | sed 's/^/  /'
+grpck -r 2>&1 | sed 's/^/  /'
+
+# ----------------------------------------------------------------------
+# Final summary
+# ----------------------------------------------------------------------
+CRIT_TOTAL=$(( \
+    $(count_lines "$UID0_FOUND") + $(count_lines "$DUP_UIDS") + $(count_lines "$DUP_NAMES") + \
+    $(count_lines "$EMPTY_PASS") + $(count_lines "$DANGLING_GID") + $(count_lines "$SUSPICIOUS_SHELLS") + \
+    $(count_lines "$GROUP_PASSWORDS") + $(count_lines "$TRUST_FILES") + $(count_lines "$ROOT_EQUIV_HITS") \
+))
+WARN_TOTAL=$(( \
+    $(count_lines "$DUP_GIDS") + $(count_lines "$BAD_SYS_SHELLS") + $(count_lines "$BAD_SHELLS") + \
+    $(count_lines "$HOME_ISSUES") + $(count_lines "$CRONTAB_HITS") \
+))
+
+BAR="=============================================================="
+echo
+echo "$BAR"
+if [ "$CRIT_TOTAL" -eq 0 ] && [ "$WARN_TOTAL" -eq 0 ]; then
+    printf '  %sNo account issues found.%s\n' "$YELLOW" "$RESET"
+else
+    printf '  %s/!\\ %d CRITICAL, %d WARNING finding(s) - review above /!\\%s\n' "$RED" "$CRIT_TOTAL" "$WARN_TOTAL" "$RESET"
+fi
+echo "$BAR"
+echo "Review each section above for details. This script made no changes."
