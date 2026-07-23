@@ -13,7 +13,7 @@
 $sddlcommands = @(
     "sc.exe sdset ADWS D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWLOCRRC;;;IU)(A;;CCLCSWLOCRRC;;;SU)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;SO)S:(AU;FA;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;WD)"
     # ... keep the rest of your original SDDL strings here, one per array element, comma-separated ...
-    # (omitted for brevity in this snippet — paste your full original list back in,
+    # (omitted for brevity in this snippet - paste your full original list back in,
     #  just make sure it's inside @( ... ) instead of { ... })
 )
 
@@ -331,7 +331,7 @@ if (Test-Path $baselineFile) {
         }
     }
 } else {
-    Write-Host -ForegroundColor Red "Baseline file not found at $baselineFile — skipping malicious service scan."
+    Write-Host -ForegroundColor Red "Baseline file not found at $baselineFile - skipping malicious service scan."
 }
 
 ##SDDLs
