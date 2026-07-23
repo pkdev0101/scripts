@@ -1,7 +1,7 @@
 #!/bin/bash
 sysctl_path="/etc/sysctl.conf"
 
-declare - a sysctrl_locations=(
+declare -a sysctrl_locations=(
     "/etc/sysctl.d/*.conf" 
     "/run/sysctl.d/*.conf" 
     "/usr/local/lib/sysctl.d/*.conf" 
@@ -14,16 +14,23 @@ for i in "${sysctrl_locations[@]}"
 do
    sudo cat $i
    echo "Confirm no bad settings in $i above"
-   read -p "Press Enter to continue" </dev/tty
    echo "==========================="
 done
 
 if ! [[ -f "$sysctl_path" ]]; then
-    echo "***********ERROR***********"
-    read -p "File $sysctl_path not found. Ctrl+C, fix path and try again" </dev/tty
+    echo "$sysctl_path not found - it will be created"
+    sudo touch "$sysctl_path"
 else
     echo "$sysctl_path found, continuing"
 fi
+
+echo "Removing obsolete/invalid entries left over from earlier runs of this script"
+sudo sed -i -E \
+    -e '/^[[:space:]]*kernel\.exec-shield[[:space:]]*=/d' \
+    -e '/^[[:space:]]*kernel\.deny_new_usb[[:space:]]*=/d' \
+    -e '/^[[:space:]]*net\.ipv6\.conf\.eth0\.use_tempaddr[[:space:]]*=/d' \
+    -e '/^[[:space:]]*net\.ipv6\.conf\.wlan0\.use_tempaddr[[:space:]]*=/d' \
+    "$sysctl_path"
 
 sudo echo "net.ipv4.ip_forward = 0" >> $sysctl_path
 sudo echo "net.ipv4.conf.all.rp_filter = 1" >> $sysctl_path
@@ -48,7 +55,6 @@ sudo echo "net.ipv6.conf.default.accept_redirects = 0" >> $sysctl_path
 sudo echo "net.ipv4.icmp_echo_ignore_all = 1" >> $sysctl_path
 sudo echo "net.ipv4.conf.all.secure_redirects = 0" >> $sysctl_path
 sudo echo "net.ipv4.conf.default.secure_redirects = 0" >> $sysctl_path
-sudo echo "kernel.exec-shield = 1" >> $sysctl_path
 sudo echo "kernel.randomize_va_space = 2" >> $sysctl_path
 sudo echo "net.ipv6.conf.all.disable_ipv6 = 1" >> $sysctl_path
 sudo echo "net.ipv6.conf.default.disable_ipv6 = 1" >> $sysctl_path
@@ -76,6 +82,7 @@ sudo echo "kernel.kptr_restrict = 2" >> $sysctl_path
 sudo echo "kernel.unprivileged_bpf_disabled = 1" >> $sysctl_path
 sudo echo "fs.suid_dumpable = 0" >> $sysctl_path
 sudo echo "kernel.watchdog = 1" >> $sysctl_path
+sudo echo "kernel.watchdog_thresh = 15" >> $sysctl_path
 sudo echo "net.ipv4.tcp_sack = 0" >> $sysctl_path
 sudo echo "vm.memory_failure_early_kill = 1" >> $sysctl_path
 sudo echo "dev.tty.ldisc_autoload = 0" >> $sysctl_path
@@ -164,13 +171,10 @@ sudo echo "vm.mmap_rnd_compat_bits=16" >> $sysctl_path
 sudo echo "kernel.sysrq=0" >> $sysctl_path
 sudo echo "kernel.unprivileged_userns_clone=0" >> $sysctl_path
 sudo echo "net.ipv4.tcp_sack=0" >> $sysctl_path
-sudo echo "kernel.deny_new_usb=1" >> $sysctl_path
 sudo echo "kernel.core_pattern=|/bin/false" >> $sysctl_path
 sudo echo "fs.suid_dumpable=0" >> $sysctl_path
 sudo echo "net.ipv6.conf.all.use_tempaddr = 2" >> $sysctl_path
 sudo echo "net.ipv6.conf.default.use_tempaddr = 2" >> $sysctl_path
-sudo echo "net.ipv6.conf.eth0.use_tempaddr = 2" >> $sysctl_path
-sudo echo "net.ipv6.conf.wlan0.use_tempaddr = 2" >> $sysctl_path
 
 #NEW: 7th Sept
 sudo echo "net.ipv6.conf.default.router_solicitations = 0" >> $sysctl_path
