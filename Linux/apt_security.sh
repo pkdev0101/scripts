@@ -9,6 +9,18 @@
 
 set -u
 
+if command -v tput >/dev/null 2>&1 && [[ -t 1 ]]; then
+    RED=$(tput setaf 1; tput bold)
+    YELLOW=$(tput setaf 3; tput bold)
+    CYAN=$(tput setaf 6; tput bold)
+    RESET=$(tput sgr0)
+else
+    RED=""
+    YELLOW=""
+    CYAN=""
+    RESET=""
+fi
+
 echo "======================"
 echo "APT security hardening"
 echo "======================"
@@ -97,8 +109,11 @@ echo "Any signature warnings above indicate a broken or malicious repo."
 
 echo "======================"
 echo "Verifying installed package integrity against dpkg checksums"
+MODIFIED_LOG="$BACKUP/debsums-modified.log"
+MODIFIED_COUNT=0
+MODIFIED_REPORT=""
+sudo sh -c ": > '$MODIFIED_LOG'"
 if command -v debsums >/dev/null 2>&1; then
-    MODIFIED_LOG="$BACKUP/debsums-modified.log"
     sudo debsums -c 2>/dev/null | sudo tee "$MODIFIED_LOG" >/dev/null
     MODIFIED_COUNT=$(wc -l < "$MODIFIED_LOG" | tr -d ' ')
     if [ "$MODIFIED_COUNT" -eq 0 ]; then
@@ -110,7 +125,9 @@ if command -v debsums >/dev/null 2>&1; then
         while IFS= read -r file; do
             [ -z "$file" ] && continue
             pkg=$(dpkg -S "$file" 2>/dev/null | cut -d: -f1)
-            printf "%-35s %s\n" "${pkg:-unknown}" "$file"
+            line=$(printf "%-35s %s" "${pkg:-unknown}" "$file")
+            echo "$line"
+            MODIFIED_REPORT="${MODIFIED_REPORT}${line}"$'\n'
         done < "$MODIFIED_LOG"
     fi
     echo "Full list saved to $MODIFIED_LOG"
@@ -120,11 +137,44 @@ fi
 echo "A file listed above was changed after its package was installed - investigate unexpected entries."
 
 echo "======================"
+echo "Checking configuration files (conffiles) against their package defaults"
+echo "(debsums excludes conffiles above since edits there are often intentional -"
+echo " this isolates just the conffiles that differ from what the package shipped)"
+CONFIG_LOG="$BACKUP/debsums-config-modified.log"
+CONFIG_COUNT=0
+CONFIG_REPORT=""
+sudo sh -c ": > '$CONFIG_LOG'"
+if command -v debsums >/dev/null 2>&1; then
+    sudo debsums -ce 2>/dev/null | sudo tee "$BACKUP/debsums-ce-all.log" >/dev/null
+    comm -13 <(sort "$MODIFIED_LOG") <(sort "$BACKUP/debsums-ce-all.log") | sudo tee "$CONFIG_LOG" >/dev/null
+    CONFIG_COUNT=$(wc -l < "$CONFIG_LOG" | tr -d ' ')
+    if [ "$CONFIG_COUNT" -eq 0 ]; then
+        echo "No configuration files differ from their package defaults."
+    else
+        echo "Found $CONFIG_COUNT configuration file(s) modified from their package default:"
+        printf "%-35s %s\n" "PACKAGE" "FILE"
+        printf "%-35s %s\n" "-----------------------------------" "----"
+        while IFS= read -r file; do
+            [ -z "$file" ] && continue
+            pkg=$(dpkg -S "$file" 2>/dev/null | cut -d: -f1)
+            line=$(printf "%-35s %s" "${pkg:-unknown}" "$file")
+            echo "$line"
+            CONFIG_REPORT="${CONFIG_REPORT}${line}"$'\n'
+        done < "$CONFIG_LOG"
+    fi
+    echo "Full list saved to $CONFIG_LOG"
+    echo "A changed conffile is often EXPECTED (e.g. a hardened sshd_config) - review, don't assume compromise."
+else
+    echo "debsums not installed - install it via packages.sh, then re-run this script to check configuration files"
+fi
+
+echo "======================"
 echo "Checking file permissions/ownership against original package archives"
 echo "(debsums only checks file content - this compares mode and owner too)"
 echo "(only packages whose .deb is still cached in /var/cache/apt/archives can be checked)"
 CACHE_DIR="/var/cache/apt/archives"
 PERM_LOG="$BACKUP/debsums-perms-modified.log"
+PERM_COUNT=0
 sudo sh -c ": > '$PERM_LOG'"
 if command -v dpkg-deb >/dev/null 2>&1; then
     shopt -s nullglob
@@ -173,6 +223,51 @@ else
 fi
 
 echo "======================"
+echo "Cross-checking the content/permission findings above for modified binaries"
+echo "(a changed ELF executable or shared library is the highest-severity finding here -"
+echo " it can mean a trojanized/backdoored binary rather than just a config tweak)"
+BINARY_COUNT=0
+BINARY_REPORT=""
+if command -v file >/dev/null 2>&1; then
+    BINARY_LOG="$BACKUP/debsums-binary-modified.log"
+    sudo sh -c ": > '$BINARY_LOG'"
+    CANDIDATES=$(mktemp)
+    MERGED=$(mktemp)
+    {
+        [ -s "$MODIFIED_LOG" ] && awk '{print $0"\tcontent"}' "$MODIFIED_LOG"
+        [ -s "$PERM_LOG" ] && awk '{print $NF"\tperms"}' "$PERM_LOG"
+    } > "$CANDIDATES"
+
+    if [ -s "$CANDIDATES" ]; then
+        awk -F'\t' '{a[$1]=a[$1] (a[$1]==""?"":"+") $2} END{for (p in a) print p"\t"a[p]}' "$CANDIDATES" | sort > "$MERGED"
+        while IFS=$'\t' read -r path reason; do
+            [ -z "$path" ] && continue
+            [ -f "$path" ] || continue
+            if file -b "$path" 2>/dev/null | grep -q 'ELF'; then
+                pkg=$(dpkg -S "$path" 2>/dev/null | cut -d: -f1)
+                line=$(printf "%-35s %-14s %s" "${pkg:-unknown}" "$reason" "$path")
+                echo "$line" | sudo tee -a "$BINARY_LOG" >/dev/null
+                BINARY_REPORT="${BINARY_REPORT}${line}"$'\n'
+            fi
+        done < "$MERGED"
+    fi
+    rm -f "$CANDIDATES" "$MERGED"
+
+    BINARY_COUNT=$(wc -l < "$BINARY_LOG" | tr -d ' ')
+    if [ "$BINARY_COUNT" -eq 0 ]; then
+        echo "No modified binaries found among the content/permission findings above."
+    else
+        echo "Found $BINARY_COUNT modified binary/binaries (see the CRITICAL section in the summary below):"
+        printf "%-35s %-14s %s\n" "PACKAGE" "CHANGED" "FILE"
+        printf "%-35s %-14s %s\n" "-----------------------------------" "--------------" "----"
+        cat "$BINARY_LOG"
+    fi
+    echo "Full list saved to $BINARY_LOG"
+else
+    echo "'file' command not available - cannot classify findings as binaries."
+fi
+
+echo "======================"
 echo "Checking for a configured APT proxy (should be empty unless intentional)"
 sudo grep -rni 'Acquire::.*Proxy' /etc/apt/apt.conf /etc/apt/apt.conf.d/ 2>/dev/null
 
@@ -181,3 +276,42 @@ echo "Note: package allow/deny lists, held packages, and manually-installed pack
 echo "are managed in packages.sh, not here."
 echo "======================"
 echo "APT security hardening complete. Backup saved in $BACKUP"
+
+# ----------------------------------------------------------------------
+# Final summary: draw attention to every file that differs from its
+# original package, whether by content (debsums) or by permissions/
+# ownership (compared against the cached .deb archive).
+# ----------------------------------------------------------------------
+PKG_DRIFT_TOTAL=$((MODIFIED_COUNT + CONFIG_COUNT + PERM_COUNT))
+BAR="=============================================================="
+echo
+echo "$BAR"
+if [ "$PKG_DRIFT_TOTAL" -eq 0 ]; then
+    printf '  %sNo package files differ from their original content or permissions.%s\n' "$YELLOW" "$RESET"
+else
+    printf '  %s/!\\ %d FILE(S) DIFFER FROM THEIR ORIGINAL PACKAGE /!\\%s\n' "$RED" "$PKG_DRIFT_TOTAL" "$RESET"
+fi
+echo "$BAR"
+if [ "$BINARY_COUNT" -gt 0 ]; then
+    printf '%s[ %d ] CRITICAL: modified binaries (ELF executables/libraries) - %s%s\n' "$RED" "$BINARY_COUNT" "$BINARY_LOG" "$RESET"
+    printf '%s' "$BINARY_REPORT" | sed 's/^/      /'
+    echo "      (already listed below too - called out separately as the highest-severity finding)"
+    echo
+fi
+if [ "$MODIFIED_COUNT" -gt 0 ]; then
+    printf '%s[ %d ] Content changed (debsums) - %s%s\n' "$RED" "$MODIFIED_COUNT" "$MODIFIED_LOG" "$RESET"
+    printf '%s' "$MODIFIED_REPORT" | sed 's/^/      /'
+    echo
+fi
+if [ "$CONFIG_COUNT" -gt 0 ]; then
+    printf '%s[ %d ] Configuration (conffile) changed from package default - %s%s\n' "$CYAN" "$CONFIG_COUNT" "$CONFIG_LOG" "$RESET"
+    printf '%s' "$CONFIG_REPORT" | sed 's/^/      /'
+    echo "      (often expected/intentional - review rather than assume compromise)"
+    echo
+fi
+if [ "$PERM_COUNT" -gt 0 ]; then
+    printf '%s[ %d ] Permissions/ownership changed - %s%s\n' "$YELLOW" "$PERM_COUNT" "$PERM_LOG" "$RESET"
+    sed 's/^/      /' "$PERM_LOG"
+    echo
+fi
+echo "$BAR"
