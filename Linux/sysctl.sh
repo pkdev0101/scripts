@@ -26,8 +26,6 @@ fi
 
 echo "Removing obsolete/invalid entries left over from earlier runs of this script"
 sudo sed -i -E \
-    -e '/^[[:space:]]*kernel\.exec-shield[[:space:]]*=/d' \
-    -e '/^[[:space:]]*kernel\.deny_new_usb[[:space:]]*=/d' \
     -e '/^[[:space:]]*net\.ipv6\.conf\.eth0\.use_tempaddr[[:space:]]*=/d' \
     -e '/^[[:space:]]*net\.ipv6\.conf\.wlan0\.use_tempaddr[[:space:]]*=/d' \
     "$sysctl_path"
@@ -62,6 +60,7 @@ set_sysctl "net.ipv6.conf.default.accept_redirects" "0"
 set_sysctl "net.ipv4.icmp_echo_ignore_all" "1"
 set_sysctl "net.ipv4.conf.all.secure_redirects" "0"
 set_sysctl "net.ipv4.conf.default.secure_redirects" "0"
+set_sysctl "kernel.exec-shield" "1"
 set_sysctl "kernel.randomize_va_space" "2"
 set_sysctl "net.ipv6.conf.all.disable_ipv6" "1"
 set_sysctl "net.ipv6.conf.default.disable_ipv6" "1"
@@ -102,7 +101,7 @@ set_sysctl "fs.protected_hardlinks" "1"
 set_sysctl "kernel.yama.ptrace_scope" "3"
 set_sysctl "kernel.core_uses_pid" "1"
 set_sysctl "kernel.dmesg_restrict" "1"
-set_sysctl "vm.mmap_min_addr" "5000"
+set_sysctl "vm.mmap_min_addr" "65536"
 set_sysctl "kernel.modules_disabled" "0"
 set_sysctl "user.max_user_namespaces" "0"
 set_sysctl "dev.tty.legacy_tiocsti" "0"
@@ -115,6 +114,7 @@ set_sysctl "net.ipv6.icmp.echo_ignore_all" "1"
 set_sysctl "vm.mmap_rnd_bits" "32"
 set_sysctl "vm.mmap_rnd_compat_bits" "16"
 set_sysctl "kernel.unprivileged_userns_clone" "0"
+set_sysctl "kernel.deny_new_usb" "1"
 set_sysctl "kernel.core_pattern" "|/bin/false"
 set_sysctl "net.ipv6.conf.all.use_tempaddr" "2"
 set_sysctl "net.ipv6.conf.default.use_tempaddr" "2"
@@ -128,8 +128,24 @@ set_sysctl "kernel.panic" "10"
 set_sysctl "kernel.printk" "3 3 3 3"
 set_sysctl "net.ipv6.conf.all.accept_ra" "0"
 set_sysctl "net.ipv6.conf.default.accept_ra" "0"
-set_sysctl "net.ipv4.tcp_dsack" "0"
+set_sysctl "net.ipv4.tcp_dsack" "1"
 set_sysctl "net.ipv4.tcp_fack" "0"
+
+# Disable io_uring: recurring source of local privilege-escalation CVEs since 2021
+set_sysctl "kernel.io_uring_disabled" "2"
+
+# Anti ARP-spoofing/cache-poisoning
+set_sysctl "net.ipv4.conf.all.arp_ignore" "1"
+set_sysctl "net.ipv4.conf.default.arp_ignore" "1"
+set_sysctl "net.ipv4.conf.all.arp_announce" "2"
+set_sysctl "net.ipv4.conf.default.arp_announce" "2"
+
+# Rate-limit outbound ICMP error responses
+set_sysctl "net.ipv4.icmp_ratelimit" "100"
+set_sysctl "net.ipv4.icmp_ratemask" "6168"
+
+# Mitigate CVE-2016-5696 style off-path blind TCP injection
+set_sysctl "net.ipv4.tcp_challenge_ack_limit" "1000000000"
 
 sudo sysctl --system
 
