@@ -143,6 +143,25 @@ fi
 
 echo
 echo "======================"
+echo "Checking /etc/shells for non-login shells listed as valid (misconfiguration)"
+echo "(/etc/shells should only list real login shells - an entry like nologin/false"
+echo " here can let PAM/FTP/chsh treat a non-login shell as an approved login shell)"
+NONLOGIN_IN_SHELLS_FILE=$(awk '
+    /^[[:space:]]*#/ {next}
+    /^[[:space:]]*$/ {next}
+    {print $1}
+' /etc/shells 2>/dev/null | grep -E '(nologin|false|sync|shutdown|halt)$')
+if [ -n "$NONLOGIN_IN_SHELLS_FILE" ]; then
+    printf '%s\n' "$NONLOGIN_IN_SHELLS_FILE" | while IFS= read -r shell; do
+        [ -z "$shell" ] && continue
+        echo "${YELLOW}$shell is listed in /etc/shells but is a non-login shell${RESET}"
+    done
+else
+    echo "No non-login shells found listed in /etc/shells."
+fi
+
+echo
+echo "======================"
 echo "Checking for dangling or suspicious login shell paths (possible backdoor)"
 SUSPICIOUS_SHELLS=$(awk -F: '
     $7 !~ /(nologin|false|sync|shutdown|halt)$/ {print $1":"$7}
@@ -362,7 +381,7 @@ CRIT_TOTAL=$(( \
 ))
 WARN_TOTAL=$(( \
     $(count_lines "$DUP_GIDS") + $(count_lines "$BAD_SYS_SHELLS") + $(count_lines "$BAD_SHELLS") + \
-    $(count_lines "$HOME_ISSUES") + $(count_lines "$CRONTAB_HITS") \
+    $(count_lines "$NONLOGIN_IN_SHELLS_FILE") + $(count_lines "$HOME_ISSUES") + $(count_lines "$CRONTAB_HITS") \
 ))
 
 BAR="=============================================================="
