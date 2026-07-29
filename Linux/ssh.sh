@@ -355,12 +355,69 @@ if [[ -f /etc/pam.d/sshd ]]; then
     chmod 644 /etc/pam.d/sshd
 fi
 
-# Make sure OpenSSH packages aren't held back from security updates
-# (apt-mark hold can be used to silently block patches).
-if command -v apt-mark >/dev/null 2>&1; then
-    apt-mark unhold openssh-server openssh-client openssh-sftp-server >/dev/null 2>&1 || true
-    echo "Ensured OpenSSH packages are not held from updates."
+# Make sure OpenSSH isn't stuck on an old version because of configuration
+# (apt-mark/dpkg holds, yum/dnf versionlock, or APT pinning can all silently
+# block security updates), then upgrade it to the latest available version.
+echo
+echo "Checking for configuration that could hold OpenSSH back from updates..."
+
+ssh_version_before="$("$SSHD_BIN" -V 2>&1 | head -n1 || true)"
+
+if command -v apt-get >/dev/null 2>&1; then
+    held_packages="$(apt-mark showhold 2>/dev/null | grep -E '^openssh-(server|client|sftp-server)$' || true)"
+    if [[ -n "$held_packages" ]]; then
+        apt-mark unhold openssh-server openssh-client openssh-sftp-server >/dev/null 2>&1 || true
+        echo "Removed apt-mark hold from: $(tr '\n' ' ' <<< "$held_packages")"
+    fi
+
+    # dpkg selections can independently pin a package to "hold", separate
+    # from apt-mark.
+    dpkg_held="$(dpkg --get-selections 2>/dev/null | awk '$2 == "hold" && $1 ~ /^openssh-(server|client|sftp-server)/ {print $1}')"
+    if [[ -n "$dpkg_held" ]]; then
+        while IFS= read -r pkg; do
+            [[ -z "$pkg" ]] && continue
+            echo "$pkg install" | dpkg --set-selections
+            echo "Removed dpkg hold from: $pkg"
+        done <<< "$dpkg_held"
+    fi
+
+    # APT pinning (/etc/apt/preferences[.d]) can cap the installable version
+    # below what's in the repos without ever showing up as a "hold".
+    pin_hits="$(grep -rlE 'Package:\s*(openssh|\*)' /etc/apt/preferences /etc/apt/preferences.d/ 2>/dev/null || true)"
+    if [[ -n "$pin_hits" ]]; then
+        echo "WARNING: APT pin(s) found that may cap OpenSSH's installable version - review manually:"
+        printf '%s\n' "$pin_hits"
+    fi
+
+    echo "Updating package index and upgrading OpenSSH to the latest available version..."
+    apt-get update >/dev/null 2>&1 || true
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --only-upgrade \
+        openssh-server openssh-client openssh-sftp-server >/dev/null 2>&1 || true
+
+elif command -v dnf >/dev/null 2>&1 || command -v yum >/dev/null 2>&1; then
+    pkg_mgr="$(command -v dnf || command -v yum)"
+
+    # The yum/dnf versionlock plugin can pin openssh below the latest
+    # available version, if installed.
+    if "$pkg_mgr" versionlock list >/dev/null 2>&1; then
+        lock_hits="$("$pkg_mgr" versionlock list 2>/dev/null | grep -i openssh || true)"
+        if [[ -n "$lock_hits" ]]; then
+            "$pkg_mgr" versionlock delete 'openssh*' >/dev/null 2>&1 || true
+            echo "Removed versionlock from openssh packages:"
+            printf '%s\n' "$lock_hits"
+        fi
+    fi
+
+    echo "Updating OpenSSH to the latest available version..."
+    "$pkg_mgr" update -y openssh-server openssh-clients >/dev/null 2>&1 || true
+else
+    echo "WARNING: No supported package manager found (apt-get, dnf, yum) - verify OpenSSH version manually."
 fi
+
+ssh_version_after="$("$SSHD_BIN" -V 2>&1 | head -n1 || true)"
+
+echo "OpenSSH version before: $ssh_version_before"
+echo "OpenSSH version after:  $ssh_version_after"
 
 # systemd unit overrides for the SSH service. If writable by a non-root
 # user, these can replace ExecStart and fully compromise the service, so
