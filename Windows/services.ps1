@@ -1,4 +1,3 @@
-#Services 2.1 by Ishan Jha (fixed)
 #Script does: Setting all services listed to the correct settings, configure possible crit services based on prompt, and look for potential malicious, user created services.
 #Fixes applied:
 #  1. $sddlcommands changed from a scriptblock {} to a proper array @() so foreach actually iterates each SDDL string
@@ -13,7 +12,7 @@
 $sddlcommands = @(
     "sc.exe sdset ADWS D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWLOCRRC;;;IU)(A;;CCLCSWLOCRRC;;;SU)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;SO)S:(AU;FA;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;WD)"
     # ... keep the rest of your original SDDL strings here, one per array element, comma-separated ...
-    # (omitted for brevity in this snippet — paste your full original list back in,
+    # (omitted for brevity in this snippet - paste your full original list back in,
     #  just make sure it's inside @( ... ) instead of { ... })
 )
 
@@ -273,29 +272,117 @@ if ($Netlogon -eq "y" -or $Netlogon -eq "yes") {
     ServiceConf -ServiceName "Workstation" -StartupType "Disabled" -Status "Stopped"
 }
 
-# --- RDP prompt: this is what disables/enables Remote Desktop Services ---
+# --- RDP prompt: securely enable or disable Remote Desktop ---
 $RDP = Read-Host -Prompt "Is RDP a critical service? [y/n]"
-$RDPservices = @(
-    "Remote Access Connection Manager",
-    "Remote Desktop Configuration",
-    "Remote Desktop Services",
-    "Remote Desktop Services UserMode Port Redirector",
-    "SSDP Discovery"
-)
-if ($RDP -eq "y" -or $RDP -eq "yes") {
-    Write-Host -ForegroundColor Green "Enabling and starting RDP services..."
-    foreach ($service in $RDPservices) {
-        ServiceConf -ServiceName $service -StartupType "Automatic" -Status "Running"
+
+if ($RDP -match "^(?i:y|yes)$") {
+    Write-Host -ForegroundColor Green "Enabling Remote Desktop securely..."
+
+    try {
+        # Enable incoming Remote Desktop connections.
+        Set-ItemProperty `
+            -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server" `
+            -Name "fDenyTSConnections" `
+            -Type DWord `
+            -Value 0 `
+            -ErrorAction Stop
+
+        # Require Network Level Authentication.
+        Set-ItemProperty `
+            -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp" `
+            -Name "UserAuthentication" `
+            -Type DWord `
+            -Value 1 `
+            -ErrorAction Stop
+
+        # Ensure core Windows dependencies are enabled.
+        Set-Service -Name "RpcSs"        -StartupType Automatic -ErrorAction Stop
+        Set-Service -Name "DcomLaunch"   -StartupType Automatic -ErrorAction Stop
+        Set-Service -Name "RpcEptMapper" -StartupType Automatic -ErrorAction Stop
+
+        # Configure the actual inbound RDP services.
+        Set-Service -Name "TermService"  -StartupType Automatic -ErrorAction Stop
+        Set-Service -Name "SessionEnv"   -StartupType Manual    -ErrorAction Stop
+        Set-Service -Name "UmRdpService" -StartupType Manual    -ErrorAction Stop
+
+        # Start only the main RDP service. The helper services start on demand.
+        Start-Service -Name "TermService" -ErrorAction Stop
+
+        # Enable built-in Windows Firewall rules for RDP.
+        Enable-NetFirewallRule `
+            -DisplayGroup "Remote Desktop" `
+            -ErrorAction Stop
+
+        Write-Host -ForegroundColor Green "Remote Desktop enabled successfully."
     }
-} else {
-    Write-Host -ForegroundColor Yellow "Disabling RDP services..."
-    foreach ($service in $RDPservices) {
-        ServiceConf -ServiceName $service -StartupType "Disabled" -Status "Stopped"
+    catch {
+        Write-Host -ForegroundColor Red "Failed to fully enable RDP: $($_.Exception.Message)"
     }
-    # Workstation only gets disabled here, not re-enabled in the "yes" branch above,
-    # since AD/DNS already controls it independently.
-    ServiceConf -ServiceName "Workstation" -StartupType "Disabled" -Status "Stopped"
+
+    Write-Host "`nRDP verification:" -ForegroundColor Cyan
+
+    Get-Service -Name RpcSs,DcomLaunch,RpcEptMapper,TermService,SessionEnv,UmRdpService `
+        -ErrorAction SilentlyContinue |
+        Format-Table Name, Status, StartType -AutoSize
+
+    $rdpDenied = Get-ItemPropertyValue `
+        -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server" `
+        -Name "fDenyTSConnections" `
+        -ErrorAction SilentlyContinue
+
+    $nlaEnabled = Get-ItemPropertyValue `
+        -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp" `
+        -Name "UserAuthentication" `
+        -ErrorAction SilentlyContinue
+
+    Write-Host "fDenyTSConnections: $rdpDenied (0 means RDP enabled)"
+    Write-Host "Network Level Authentication: $nlaEnabled (1 means required)"
+
+    $listener = Get-NetTCPConnection `
+        -LocalPort 3389 `
+        -State Listen `
+        -ErrorAction SilentlyContinue
+
+    if ($listener) {
+        Write-Host -ForegroundColor Green "RDP is listening on TCP port 3389."
+    }
+    else {
+        Write-Warning "TCP port 3389 is not listening yet. A restart may be required."
+    }
 }
+else {
+    Write-Host -ForegroundColor Yellow "Disabling Remote Desktop..."
+
+    try {
+        Set-ItemProperty `
+            -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server" `
+            -Name "fDenyTSConnections" `
+            -Type DWord `
+            -Value 1 `
+            -ErrorAction Stop
+
+        Disable-NetFirewallRule `
+            -DisplayGroup "Remote Desktop" `
+            -ErrorAction SilentlyContinue
+
+        Stop-Service -Name "TermService" -Force -ErrorAction SilentlyContinue
+        Set-Service -Name "TermService" -StartupType Disabled -ErrorAction Stop
+
+        Stop-Service -Name "SessionEnv" -Force -ErrorAction SilentlyContinue
+        Set-Service -Name "SessionEnv" -StartupType Disabled -ErrorAction SilentlyContinue
+
+        Stop-Service -Name "UmRdpService" -Force -ErrorAction SilentlyContinue
+        Set-Service -Name "UmRdpService" -StartupType Disabled -ErrorAction SilentlyContinue
+
+        Write-Host -ForegroundColor Yellow "Remote Desktop disabled."
+    }
+    catch {
+        Write-Host -ForegroundColor Red "Failed to fully disable RDP: $($_.Exception.Message)"
+    }
+}
+
+# RasMan is for VPN/dial-up connections, not inbound Remote Desktop.
+# SSDP Discovery and Workstation are not RDP services and are not changed here.
 
 $IIS = Read-Host -Prompt "Is IIS a critical service? [y/n]"
 if ($IIS -eq "y" -or $IIS -eq "yes") {
@@ -331,12 +418,5 @@ if (Test-Path $baselineFile) {
         }
     }
 } else {
-    Write-Host -ForegroundColor Red "Baseline file not found at $baselineFile — skipping malicious service scan."
+    Write-Host -ForegroundColor Red "Baseline file not found at $baselineFile - skipping malicious service scan."
 }
-
-##SDDLs
-#So painful and tedious yet so easy
-
-#Credits
-#ChatGPT 4.0 for general idea and Ishan for debugging and modifying
-#ChatGPT 3.5 for giving me lots of manual, tedious labor

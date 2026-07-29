@@ -1,23 +1,155 @@
-#!/bin/bash
+#!/usr/bin/env bash
 
-# Path to the Firefox profile directory
-firefoxProfilePath="$HOME/.mozilla/firefox"
+set -u
+IFS=$'\n\t'
 
-# Find the profile folder (assuming only one profile exists)
-profileFolder=$(find "$firefoxProfilePath" -maxdepth 1 -type d -name "*.default-release")
+# Determine the real desktop user, even if the script is launched with sudo.
+if [[ -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]]; then
+  TARGET_USER="$SUDO_USER"
+else
+  TARGET_USER="$(id -un)"
+fi
 
-if [ -z "$profileFolder" ]; then
-  echo "No Firefox profile found in $firefoxProfilePath"
+TARGET_HOME="$(getent passwd "$TARGET_USER" | cut -d: -f6)"
+TARGET_GROUP="$(id -gn "$TARGET_USER")"
+
+if [[ -z "$TARGET_HOME" || ! -d "$TARGET_HOME" ]]; then
+  echo "Could not determine a valid home directory for $TARGET_USER"
   exit 1
 fi
 
-# Path to user.js file (create if it doesn't exist)
+echo "Configuring Firefox for user: $TARGET_USER"
+echo "Home directory: $TARGET_HOME"
+
+# Normal APT/DEB Firefox profile path.
+firefoxProfilePath="$TARGET_HOME/.mozilla/firefox"
+
+# Former Snap Firefox profile path, used only as a fallback.
+snapFirefoxProfilePath="$TARGET_HOME/snap/firefox/common/.mozilla/firefox"
+
+if [[ ! -d "$firefoxProfilePath" && -d "$snapFirefoxProfilePath" ]]; then
+  echo "Normal Firefox profile directory was not found."
+  echo "Using former Snap profile directory:"
+  echo "  $snapFirefoxProfilePath"
+  firefoxProfilePath="$snapFirefoxProfilePath"
+fi
+
+if [[ ! -d "$firefoxProfilePath" ]]; then
+  echo "No Firefox profile directory found for $TARGET_USER."
+  echo "Start Firefox once, close it normally, and run this script again."
+  exit 1
+fi
+
+# Prefer the profile marked Default=1 in profiles.ini.
+profileFolder=""
+
+if [[ -f "$firefoxProfilePath/profiles.ini" ]]; then
+  defaultProfilePath="$(
+    awk -F= '
+      /^\[Profile/ {
+        path=""
+        relative="1"
+        is_default="0"
+      }
+      /^Path=/ {
+        path=substr($0, 6)
+      }
+      /^IsRelative=/ {
+        relative=substr($0, 12)
+      }
+      /^Default=1/ {
+        is_default="1"
+      }
+      /^$/ {
+        if (is_default == "1" && path != "") {
+          print relative ":" path
+          exit
+        }
+      }
+      END {
+        if (is_default == "1" && path != "") {
+          print relative ":" path
+        }
+      }
+    ' "$firefoxProfilePath/profiles.ini" | head -n 1
+  )"
+
+  if [[ -n "$defaultProfilePath" ]]; then
+    relativeFlag="${defaultProfilePath%%:*}"
+    profilePathValue="${defaultProfilePath#*:}"
+
+    if [[ "$relativeFlag" == "1" ]]; then
+      profileFolder="$firefoxProfilePath/$profilePathValue"
+    else
+      profileFolder="$profilePathValue"
+    fi
+  fi
+fi
+
+# Fallback for profiles named "default-release" or "*.default-release".
+if [[ -z "$profileFolder" || ! -d "$profileFolder" ]]; then
+  profileFolder="$(
+    find "$firefoxProfilePath" \
+      -mindepth 1 \
+      -maxdepth 1 \
+      -type d \
+      \( -name "default-release" -o -name "*.default-release" -o -name "*.default" \) \
+      -print -quit 2>/dev/null
+  )"
+fi
+
+# Final fallback: use the first profile-like directory containing prefs.js.
+if [[ -z "$profileFolder" || ! -d "$profileFolder" ]]; then
+  profileFolder="$(
+    find "$firefoxProfilePath" \
+      -mindepth 1 \
+      -maxdepth 1 \
+      -type d \
+      -exec test -f "{}/prefs.js" \; \
+      -print -quit 2>/dev/null
+  )"
+fi
+
+if [[ -z "$profileFolder" || ! -d "$profileFolder" ]]; then
+  echo "No usable Firefox profile found in $firefoxProfilePath"
+  echo
+  echo "Available directories:"
+  find "$firefoxProfilePath" \
+    -mindepth 1 \
+    -maxdepth 1 \
+    -type d \
+    -printf '  %f\n' 2>/dev/null
+  exit 1
+fi
+
+echo "Using Firefox profile:"
+echo "  $profileFolder"
+
+# Path to user.js.
 userJsPath="$profileFolder/user.js"
 
-# Create user.js if it doesn't exist
+# Create user.js if it does not exist.
 touch "$userJsPath"
 
-# Configuration settings based on STIG recommendations and additional settings
+# Ensure the profile and user.js belong to the real desktop user.
+if [[ $EUID -eq 0 ]]; then
+  chown "$TARGET_USER:$TARGET_GROUP" "$userJsPath"
+fi
+
+chmod 600 "$userJsPath"
+
+# Back up the current user.js before making changes.
+backupPath="$userJsPath.backup.$(date +%Y%m%d-%H%M%S)"
+cp -a "$userJsPath" "$backupPath"
+
+if [[ $EUID -eq 0 ]]; then
+  chown "$TARGET_USER:$TARGET_GROUP" "$backupPath"
+fi
+
+echo "Backup created:"
+echo "  $backupPath"
+
+# Configuration settings based on STIG recommendations and additional settings.
 stigSettings=(
   # V-251546: Allow only TLS 1.2 or above
   'user_pref("security.tls.version.min", 3);'
@@ -47,7 +179,7 @@ stigSettings=(
   # V-252909: Disable Firefox Studies
   'user_pref("app.shield.optoutstudies.enabled", false);'
 
-  # V-252908: Disable Pocket (already in new settings)
+  # V-252908: Disable Pocket
   'user_pref("extensions.pocket.enabled", false);'
 
   # V-251555: Prevent JavaScript from raising or lowering windows
@@ -83,7 +215,7 @@ stigSettings=(
   # V-251552: Disable password store
   'user_pref("signon.rememberSignons", false);'
 
-  # V-251581: Disable Encrypted Media Extensions (already in new settings)
+  # V-251581: Disable Encrypted Media Extensions
   'user_pref("media.eme.enabled", false);'
 
   # V-251547: Prompt for certificate presentation
@@ -104,7 +236,7 @@ stigSettings=(
   # V-251549: Disable automatic updates for add-ons
   'user_pref("extensions.update.enabled", false);'
 
-  # V-251563: Disable private browsing
+  # V-251563: Do not automatically start in private browsing mode
   'user_pref("browser.privatebrowsing.autostart", false);'
 
   # V-251566: Disable network prediction
@@ -112,13 +244,13 @@ stigSettings=(
   'user_pref("network.dns.disablePrefetch", true);'
   'user_pref("network.prefetch-next", false);'
 
-  # V-251559: Disable development tools (already in new settings)
+  # V-251559: Disable development tools
   'user_pref("devtools.policy.disabled", true);'
 
   # V-251565: Disable autoplay
   'user_pref("media.autoplay.default", 5);'
 
-  # Additional settings (merged, excluding duplicates)
+  # Additional settings
   'user_pref("security.OCSP.require", true);'
   'user_pref("security.cert_pinning.enforcement_level", 2);'
   'user_pref("security.remote_settings.crlite_filters.enabled", true);'
@@ -136,7 +268,7 @@ stigSettings=(
   'user_pref("privacy.userContext.enabled", true);'
   'user_pref("privacy.userContext.ui.enabled", true);'
   'user_pref("extensions.postDownloadThirdPartyPrompt", false);'
-  'user_pref("privacy.sanitize.sanitizeOnShutdown", true);' # Overrides STIG V-251562, V-252881
+  'user_pref("privacy.sanitize.sanitizeOnShutdown", true);'
   'user_pref("privacy.clearOnShutdown.cookies", true);'
   'user_pref("privacy.clearOnShutdown.offlineApps", true);'
   'user_pref("privacy.clearOnShutdown.history", true);'
@@ -148,72 +280,103 @@ stigSettings=(
   'user_pref("privacy.resistFingerprinting", true);'
   'user_pref("privacy.window.maxInnerWidth", 1600);'
   'user_pref("privacy.window.maxInnerHeight", 900);'
-  # Letterboxing is RFP's companion window-size anti-fingerprinting feature;
-  # leaving it false while RFP is enabled above defeats that part of RFP.
   'user_pref("privacy.resistFingerprinting.letterboxing", true);'
   'user_pref("privacy.resistFingerprinting.block_mozAddonManager", true);'
-  # 0 removes ALL new-window restrictions (more permissive than Firefox's own
-  # default of 2); 2 forces new-window requests into tabs, which is the
-  # setting that actually helps against chromeless-popup phishing.
   'user_pref("browser.link.open_newwindow.restriction", 2);'
 
-  # HTTPS-Only Mode: upgrade every connection to HTTPS, hard-fail if unavailable
+  # HTTPS-Only Mode
   'user_pref("dom.security.https_only_mode", true);'
   'user_pref("dom.security.https_only_mode_ever_enabled", true);'
 
-  # Explicitly assert Safe Browsing protections (malware/phishing/downloads)
+  # Safe Browsing protections
   'user_pref("browser.safebrowsing.malware.enabled", true);'
   'user_pref("browser.safebrowsing.phishing.enabled", true);'
   'user_pref("browser.safebrowsing.downloads.enabled", true);'
 
-  # Block mixed HTTP content on HTTPS pages, including passive/display content
+  # Block mixed content
   'user_pref("security.mixed_content.block_active_content", true);'
   'user_pref("security.mixed_content.block_display_content", true);'
 
-  # Warn on non-HTTPS login forms and show punycode for IDNs (anti-phishing/homograph)
+  # Anti-phishing and IDN protection
   'user_pref("security.insecure_field_warning.contextual.enabled", true);'
   'user_pref("network.IDN_show_punycode", true);'
 
-  # Block camera/mic/geolocation/notification prompts by default
+  # Block permission prompts by default
   'user_pref("permissions.default.camera", 2);'
   'user_pref("permissions.default.microphone", 2);'
   'user_pref("permissions.default.geo", 2);'
   'user_pref("permissions.default.desktop-notification", 2);'
 
-  # Fully close the Shield/Normandy remote-experiments channel (complements
-  # app.shield.optoutstudies.enabled and toolkit.telemetry.enabled above)
+  # Disable remote experiments and data submission
   'user_pref("app.normandy.enabled", false);'
   'user_pref("app.normandy.api_url", "");'
   'user_pref("datareporting.policy.dataSubmissionEnabled", false);'
 )
 
-# Create a temporary file for the updated user.js
-tempFile=$(mktemp)
-
-# Function to update or append a setting
 update_or_append_setting() {
   local setting="$1"
-  local key=$(echo "$setting" | grep -oP 'user_pref\("\K[^"]+' || true)
-  
-  if [ -n "$key" ]; then
-    # Check if the key exists in user.js
-    if grep -q "user_pref(\"$key\"" "$userJsPath"; then
-      # Replace the existing line
-      sed -i "s|user_pref(\"$key\".*|$setting|" "$userJsPath"
-    else
-      # Append the new setting
-      echo "$setting" >> "$userJsPath"
-    fi
+  local key
+
+  key="$(
+    printf '%s\n' "$setting" |
+      sed -nE 's/^user_pref\("([^"]+)".*/\1/p'
+  )"
+
+  [[ -n "$key" ]] || return 0
+
+  # Escape characters that are special in sed replacement strings.
+  escapedSetting="$(
+    printf '%s\n' "$setting" |
+      sed 's/[&|\]/\\&/g'
+  )"
+
+  if grep -Fq "user_pref(\"$key\"" "$userJsPath"; then
+    sed -i \
+      "s|^[[:space:]]*user_pref(\"$key\".*|$escapedSetting|" \
+      "$userJsPath"
+  else
+    printf '%s\n' "$setting" >> "$userJsPath"
   fi
 }
 
-# Read the current user.js to preserve non-STIG settings
-cp "$userJsPath" "$tempFile"
-
-# Process each STIG and additional setting
 for setting in "${stigSettings[@]}"; do
   update_or_append_setting "$setting"
 done
 
-# Notify the user
-echo "Firefox configuration has been updated to enforce security settings as per STIG recommendations and additional preferences."
+# Remove duplicate user_pref keys, keeping the last occurrence.
+temporaryFile="$(mktemp)"
+
+awk '
+  {
+    lines[NR]=$0
+    if (match($0, /^[[:space:]]*user_pref\("([^"]+)"/, m)) {
+      last[m[1]]=NR
+      key_for_line[NR]=m[1]
+    }
+  }
+  END {
+    for (i=1; i<=NR; i++) {
+      key=key_for_line[i]
+      if (key == "" || last[key] == i) {
+        print lines[i]
+      }
+    }
+  }
+' "$userJsPath" > "$temporaryFile"
+
+cat "$temporaryFile" > "$userJsPath"
+rm -f "$temporaryFile"
+
+if [[ $EUID -eq 0 ]]; then
+  chown "$TARGET_USER:$TARGET_GROUP" "$userJsPath"
+fi
+
+chmod 600 "$userJsPath"
+
+echo
+echo "Firefox configuration has been updated."
+echo "Profile: $profileFolder"
+echo "user.js: $userJsPath"
+echo "Backup:  $backupPath"
+echo
+echo "Close and reopen Firefox for the preferences to take effect."

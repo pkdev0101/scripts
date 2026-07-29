@@ -1,128 +1,240 @@
-# Users and Groups Script
+# Users and Groups Management Script
+# Keep users.txt, admins.txt, and this script in the same folder.
+# Run PowerShell as Administrator.
 
-#Beginning of Code
-#Get everything you need
-$authorizedUsers = Get-Content users.txt
-$users = (Get-WmiObject win32_useraccount -Filter "LocalAccount='True'"| Select-object name).name|Where-Object {!($_ -in @("Administrator","Guest","DefaultAccount", "WDAGUtilityAccount"))}
-$Defaultusers = (Get-WmiObject win32_useraccount -Filter "LocalAccount='True'"| Select-object name).name|Where-Object {($_ -in @("Administrator","Guest","DefaultAccount", "WDAGUtilityAccount"))}
-# For Degugging: write-host $Defaultusers
-foreach ($user in $users){
-    # Is the user authorized?
-    if ($user -notin $authorizedUsers){
-        # No, try to remove them. Ask for confirmation first
-        $confirm = read-host -Prompt "Removing $user. Continue? [y/n]"
+$ErrorActionPreference = "Continue"
 
+# Locate files relative to the script
+$scriptDirectory = Split-Path -Parent $MyInvocation.MyCommand.Path
+$usersFile = Join-Path $scriptDirectory "users.txt"
+$adminsFile = Join-Path $scriptDirectory "admins.txt"
 
-        # If the user wants to delete the user, remove them from the system
-        if ($confirm -eq "y" -or $confirm -eq "yes") {
-            Remove-LocalUser $user
-        } else {
-            Write-host "Doing nothing."
+if (-not (Test-Path $usersFile)) {
+    Write-Error "users.txt was not found in $scriptDirectory"
+    exit 1
+}
+
+if (-not (Test-Path $adminsFile)) {
+    Write-Error "admins.txt was not found in $scriptDirectory"
+    exit 1
+}
+
+# Read and clean both lists
+$authorizedUsers = Get-Content $usersFile |
+    ForEach-Object { $_.Trim() } |
+    Where-Object { $_ -ne "" } |
+    Sort-Object -Unique
+
+$authorizedAdmins = Get-Content $adminsFile |
+    ForEach-Object { $_.Trim() } |
+    Where-Object { $_ -ne "" } |
+    Sort-Object -Unique
+
+# All accounts authorized to exist
+$allAuthorizedAccounts = @(
+    $authorizedUsers
+    $authorizedAdmins
+) | Sort-Object -Unique
+
+$builtInAccounts = @(
+    "Administrator"
+    "Guest"
+    "DefaultAccount"
+    "WDAGUtilityAccount"
+)
+
+# Detect current user so its password is not changed
+$currentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+$currentUser = ($currentUser -split "\\")[-1]
+
+$defaultPassword = ConvertTo-SecureString "CyberPatriot1!" -AsPlainText -Force
+
+Write-Host "`n=== Checking local accounts ===" -ForegroundColor Cyan
+
+$currentLocalUsers = Get-LocalUser |
+    Where-Object { $_.Name -notin $builtInAccounts } |
+    Select-Object -ExpandProperty Name
+
+# Remove unauthorized accounts
+foreach ($user in $currentLocalUsers) {
+    if ($user -notin $allAuthorizedAccounts) {
+        $confirm = Read-Host "Unauthorized account '$user' found. Remove it? [y/n]"
+
+        if ($confirm -match "^(y|yes)$") {
+            try {
+                Remove-LocalUser -Name $user -ErrorAction Stop
+                Write-Host "Removed unauthorized account: $user"
+            }
+            catch {
+                Write-Warning "Could not remove $user`: $($_.Exception.Message)"
+            }
         }
     }
 }
 
-foreach ($user in $authorizedUsers){
-    # Is the user on the system?
-    if ($user -notin $users){
-        # No, try to add them. Ask for confirmation first
-        $confirm = read-host -Prompt "Adding $user. Continue? [y/n]"
+# Create missing authorized accounts
+foreach ($user in $allAuthorizedAccounts) {
+    if (-not (Get-LocalUser -Name $user -ErrorAction SilentlyContinue)) {
+        $confirm = Read-Host "Authorized account '$user' is missing. Create it? [y/n]"
 
+        if ($confirm -match "^(y|yes)$") {
+            try {
+                New-LocalUser `
+                    -Name $user `
+                    -Password $defaultPassword `
+                    -PasswordNeverExpires:$false `
+                    -UserMayNotChangePassword:$false `
+                    -ErrorAction Stop
 
-        # If the user wants to add the user, create the new user
-        if ($confirm -eq "y" -or $confirm -eq "yes") {
-            New-LocalUser $user
-        } else {
-            Write-host "Doing nothing."
-        }
-   
-    }
-    net user $user CyberPatriot1!
-    Set-Localuser $user -PasswordNeverExpires $false
-    net user $user /active:yes
-    Set-Localuser $user -UserMayChangePassword $true
+                Add-LocalGroupMember `
+                    -Group "Users" `
+                    -Member $user `
+                    -ErrorAction SilentlyContinue
 
-    #Makes sure users don't have special permissions
-    foreach ($localGroup in Get-LocalGroup|Where-Object {!($_ -in @("Administrators", "Users"))}) {
-        if (Get-LocalGroupMember -Group $localGroup -Member $user -ErrorAction SilentlyContinue) {
-            $confirm = read-host -Prompt "Removing $user from $localgroup. Continue? [y/n]"
-
-            if ($confirm -eq "y" -or $confirm -eq "yes") {
-                # User wants to demote them
-                Remove-LocalGroupMember -Group $localGroup -Member $user
-            } else {
-                Write-host "Doing nothing."
-            }    
-    }
-}
-}
-#--------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-
-# Get a list of admins on the system
-$admins = get-localgroupmember administrators | where-object {$_ -notmatch "Administrator"}
-
-# Get the hostname of the computer by running the hostname command
-$hostname = HOSTNAME.EXE
-
-
-# For every admin, remove the HOSTNAME\ part of their username:
-# sussyo\alex --> alex
-$admins = $admins | ForEach-Object {$_ -replace "$hostname\\", ""}
-
-
-# Get a list of authorized admins
-$authorizedAdmins = get-content admins.txt
-
-
-# Determine unauthorized admins. For every admin on the system...
-foreach ($admin in $admins){
-    # Is the admin authorized?
-    if ($admin -notin $authorizedAdmins){
-        # No. Ask to demote them
-        $confirm = read-host -Prompt "Demoting $admin. Continue? [y/n]"
-
-
-        if ($confirm -eq "y" -or $confirm -eq "yes") {
-            # User wants to demote them
-            Remove-LocalGroupMember -Group "Administrators" -Member $admin
-        } else {
-            Write-host "Doing nothing."
+                Write-Host "Created authorized account: $user"
+            }
+            catch {
+                Write-Warning "Could not create $user`: $($_.Exception.Message)"
+            }
         }
     }
 }
 
+# Configure authorized accounts
+foreach ($user in $allAuthorizedAccounts) {
+    $account = Get-LocalUser -Name $user -ErrorAction SilentlyContinue
 
-# Determine users that need admin permissions. For every authorized admin...
-foreach ($admin in $authorizedAdmins){
-    # Is the admin authorized?
-    if ($admin -notin $admins){
-        # Yes, but they're not in the group. Ask to promote them
-        $confirm = read-host -Prompt "Promoting $admin. Continue? [y/n]"
+    if (-not $account) {
+        Write-Warning "Skipping $user because the account does not exist."
+        continue
+    }
 
+    try {
+        Enable-LocalUser -Name $user -ErrorAction Stop
+        Set-LocalUser `
+            -Name $user `
+            -PasswordNeverExpires $false `
+            -UserMayChangePassword $true `
+            -ErrorAction Stop
+    }
+    catch {
+        Write-Warning "Could not configure $user`: $($_.Exception.Message)"
+    }
 
-        if ($confirm -eq "y" -or $confirm -eq "yes") {
-            # User wants to demote them
-            Add-LocalGroupMember -Group "Administrators" -Member $admin
-        } else {
-            Write-host "Doing nothing."
+    # Do not reset the auto-login/current user's password
+    if ($user -eq $currentUser) {
+        Write-Host "Skipping password reset for current user: $user"
+        continue
+    }
+
+    # Devourer of Gods has a different authorized password
+    if ($user -eq "Devourer of Gods") {
+        $password = ConvertTo-SecureString "cosmic" -AsPlainText -Force
+    }
+    else {
+        $password = $defaultPassword
+    }
+
+    try {
+        Set-LocalUser -Name $user -Password $password -ErrorAction Stop
+        Write-Host "Configured account: $user"
+    }
+    catch {
+        Write-Warning "Could not reset password for $user`: $($_.Exception.Message)"
+    }
+}
+
+Write-Host "`n=== Checking administrator membership ===" -ForegroundColor Cyan
+
+$currentAdmins = Get-LocalGroupMember -Group "Administrators" |
+    Where-Object { $_.ObjectClass -eq "User" } |
+    ForEach-Object {
+        ($_.Name -split "\\")[-1]
+    }
+
+# Demote unauthorized administrators
+foreach ($admin in $currentAdmins) {
+    if (
+        $admin -notin $authorizedAdmins -and
+        $admin -ne "Administrator"
+    ) {
+        $confirm = Read-Host "Unauthorized administrator '$admin' found. Demote it? [y/n]"
+
+        if ($confirm -match "^(y|yes)$") {
+            try {
+                Remove-LocalGroupMember `
+                    -Group "Administrators" `
+                    -Member $admin `
+                    -ErrorAction Stop
+
+                Write-Host "Demoted unauthorized administrator: $admin"
+            }
+            catch {
+                Write-Warning "Could not demote $admin`: $($_.Exception.Message)"
+            }
         }
-    
     }
 }
 
-foreach ($localuser in $Defaultusers) {
-    net user $localuser /active:no
-    net user $localuser CyberPatriot1!
-    foreach ($localGroup in Get-LocalGroup|Where-Object {!($_ -in @("Administrators", "Users"))}) {
-        if (Get-LocalGroupMember -Group $localGroup -Member $localuser -ErrorAction SilentlyContinue) {
-            $confirm = read-host -Prompt "Remvong $localuser from $localgroup. Continue? [y/n]"
+# Promote authorized administrators
+foreach ($admin in $authorizedAdmins) {
+    if (-not (Get-LocalUser -Name $admin -ErrorAction SilentlyContinue)) {
+        Write-Warning "Cannot promote $admin because the account does not exist."
+        continue
+    }
 
-            if ($confirm -eq "y" -or $confirm -eq "yes") {
-                # User wants to demote them
-                Remove-LocalGroupMember -Group $localGroup -Member $localuser
-            } else {
-                Write-host "Doing nothing."
-            }    
+    if ($admin -notin $currentAdmins) {
+        $confirm = Read-Host "Authorized administrator '$admin' is not an admin. Promote it? [y/n]"
+
+        if ($confirm -match "^(y|yes)$") {
+            try {
+                Add-LocalGroupMember `
+                    -Group "Administrators" `
+                    -Member $admin `
+                    -ErrorAction Stop
+
+                Write-Host "Promoted authorized administrator: $admin"
+            }
+            catch {
+                Write-Warning "Could not promote $admin`: $($_.Exception.Message)"
+            }
+        }
     }
 }
+
+# Ensure normal users are not administrators
+foreach ($user in $authorizedUsers) {
+    if ($user -in $currentAdmins) {
+        $confirm = Read-Host "Normal user '$user' is an administrator. Demote it? [y/n]"
+
+        if ($confirm -match "^(y|yes)$") {
+            try {
+                Remove-LocalGroupMember `
+                    -Group "Administrators" `
+                    -Member $user `
+                    -ErrorAction Stop
+
+                Write-Host "Demoted normal user: $user"
+            }
+            catch {
+                Write-Warning "Could not demote $user`: $($_.Exception.Message)"
+            }
+        }
+    }
 }
+
+Write-Host "`n=== Disabling built-in accounts ===" -ForegroundColor Cyan
+
+foreach ($builtInUser in $builtInAccounts) {
+    if (Get-LocalUser -Name $builtInUser -ErrorAction SilentlyContinue) {
+        try {
+            Disable-LocalUser -Name $builtInUser -ErrorAction Stop
+            Write-Host "Disabled built-in account: $builtInUser"
+        }
+        catch {
+            Write-Warning "Could not disable $builtInUser`: $($_.Exception.Message)"
+        }
+    }
+}
+
+Write-Host "`nUser and administrator audit complete." -ForegroundColor Green

@@ -33,6 +33,15 @@ PASSWORD_WARN_DAYS="${PASSWORD_WARN_DAYS:-14}"
 
 ADMIN_GROUPS=("sudo" "admin" "wheel")
 
+# Automatically remove every local account other than root that has UID 0.
+# Account records are removed, but files owned by UID 0 are NOT recursively
+# deleted because they are indistinguishable from legitimate root-owned files.
+DELETE_ROOT_IMPOSTERS="${DELETE_ROOT_IMPOSTERS:-yes}"
+
+# Canonical home configuration for authorized human accounts.
+HOME_ROOT="${HOME_ROOT:-/home}"
+AUTHORIZED_HOME_MODE="${AUTHORIZED_HOME_MODE:-750}"
+
 TIMESTAMP="$(date +%Y%m%d-%H%M%S)"
 BACKUP_DIR="/root/user-management-backup-$TIMESTAMP"
 
@@ -126,6 +135,133 @@ get_user_shell() {
 
 is_logged_in() {
     who | awk '{print $1}' | grep -Fxq -- "$1"
+}
+
+is_root_imposter() {
+    local name="$1"
+    local uid="$2"
+
+    [[ "$name" != "root" && "$uid" == "0" ]]
+}
+
+remove_root_imposter() {
+    local user="$1"
+    local home shell
+
+    home="$(get_user_home "$user")"
+    shell="$(get_user_shell "$user")"
+
+    echo
+    echo "CRITICAL: UID-0 root imposter found: $user"
+    echo "  Account: $user"
+    echo "  UID:     0"
+    echo "  Home:    ${home:-unknown}"
+    echo "  Shell:   ${shell:-unknown}"
+
+    # Save evidence before changing the account database.
+    {
+        getent passwd "$user" || true
+        getent shadow "$user" || true
+        id "$user" || true
+        lastlog -u "$user" 2>/dev/null || true
+        crontab -l -u "$user" 2>/dev/null || true
+    } > "$BACKUP_DIR/root-imposter-${user}.txt"
+
+    # Neutralize login first. These commands operate on the account name.
+    passwd -l -- "$user" >/dev/null 2>&1 || true
+    usermod -s /usr/sbin/nologin -- "$user" >/dev/null 2>&1 || true
+    chage -E 0 -- "$user" >/dev/null 2>&1 || true
+
+    if [[ "$DELETE_ROOT_IMPOSTERS" =~ ^([Yy][Ee][Ss]|[Yy]|1|true)$ ]]; then
+        # Deliberately do NOT use userdel -r. A UID-0 imposter may point to
+        # /root, and all UID-0 files appear root-owned.
+        if userdel -- "$user"; then
+            echo "Deleted UID-0 imposter account record: $user"
+        elif deluser -- "$user"; then
+            echo "Deleted UID-0 imposter account record with deluser: $user"
+        else
+            echo "WARNING: Failed to delete UID-0 imposter account: $user"
+        fi
+    else
+        echo "DELETE_ROOT_IMPOSTERS is disabled; $user was locked but not deleted."
+    fi
+}
+
+fix_authorized_home() {
+    local user="$1"
+    local current_home expected_home primary_group resolved_current
+
+    local_user_exists "$user" || return 0
+
+    current_home="$(get_user_home "$user")"
+    expected_home="${HOME_ROOT%/}/$user"
+    primary_group="$(id -gn "$user")"
+
+    echo
+    echo "Normalizing home directory for $user"
+    echo "  Current passwd home:  ${current_home:-unset}"
+    echo "  Required passwd home: $expected_home"
+    echo "  Primary group:        $primary_group"
+
+    # Never move or recursively modify /, /root, or a symlinked source.
+    if [[ "$current_home" != "$expected_home" ]]; then
+        if [[ -n "$current_home" &&
+              "$current_home" != "/" &&
+              "$current_home" != "/root" &&
+              -d "$current_home" &&
+              ! -L "$current_home" &&
+              ! -e "$expected_home" ]]; then
+
+            resolved_current="$(realpath -e -- "$current_home" 2>/dev/null || true)"
+
+            if [[ "$resolved_current" == /home/* ]]; then
+                if usermod -d "$expected_home" -m -- "$user"; then
+                    echo "Moved $current_home to $expected_home and updated /etc/passwd"
+                else
+                    echo "WARNING: Could not move $current_home automatically."
+                    usermod -d "$expected_home" -- "$user"
+                fi
+            else
+                echo "Source home is outside /home; it will not be recursively moved."
+                usermod -d "$expected_home" -- "$user"
+            fi
+        else
+            # Set the correct passwd entry without risking /root or another
+            # user's existing directory.
+            usermod -d "$expected_home" -- "$user"
+        fi
+    fi
+
+    # Create the canonical home if missing.
+    install -d \
+        -m "$AUTHORIZED_HOME_MODE" \
+        -o "$user" \
+        -g "$primary_group" \
+        -- "$expected_home"
+
+    if [[ -L "$expected_home" ]]; then
+        echo "WARNING: $expected_home is a symlink; refusing recursive ownership changes."
+        return 0
+    fi
+
+    # The home belongs entirely to its authorized account.
+    chown -R -h -- "$user:$primary_group" "$expected_home"
+    chmod "$AUTHORIZED_HOME_MODE" -- "$expected_home"
+
+    # Common per-user security-sensitive directory permissions.
+    if [[ -d "$expected_home/.ssh" && ! -L "$expected_home/.ssh" ]]; then
+        chown -R -h -- "$user:$primary_group" "$expected_home/.ssh"
+        chmod 700 -- "$expected_home/.ssh"
+        [[ -f "$expected_home/.ssh/authorized_keys" ]] &&
+            chmod 600 -- "$expected_home/.ssh/authorized_keys"
+    fi
+
+    if [[ -d "$expected_home/.gnupg" && ! -L "$expected_home/.gnupg" ]]; then
+        chown -R -h -- "$user:$primary_group" "$expected_home/.gnupg"
+        chmod 700 -- "$expected_home/.gnupg"
+    fi
+
+    echo "Home fixed: $expected_home owner=$user:$primary_group mode=$AUTHORIZED_HOME_MODE"
 }
 
 # ------------------------------------------------------------
@@ -309,6 +445,37 @@ done
 
 cp -a -- "$USERS_FILE" "$ADMINS_FILE" "$BACKUP_DIR/"
 echo "Backup completed."
+
+# ------------------------------------------------------------
+# Detect and remove UID-0 root imposters
+# ------------------------------------------------------------
+
+echo
+echo "========================================"
+echo "Checking for UID-0 root imposters"
+echo "========================================"
+
+mapfile -t ROOT_IMPOSTERS < <(
+    awk -F: '$3 == 0 && $1 != "root" {print $1}' /etc/passwd
+)
+
+if ((${#ROOT_IMPOSTERS[@]} == 0)); then
+    echo "No UID-0 root imposters found."
+else
+    for root_imposter in "${ROOT_IMPOSTERS[@]}"; do
+        remove_root_imposter "$root_imposter"
+    done
+fi
+
+echo
+echo "UID-0 accounts after cleanup:"
+awk -F: '$3 == 0 {print "  " $1 ":" $3 ":" $6 ":" $7}' /etc/passwd
+
+if awk -F: '$3 == 0 && $1 != "root" {found=1} END {exit !found}' /etc/passwd; then
+    echo "WARNING: One or more UID-0 imposters remain."
+else
+    echo "Verified: root is the only UID-0 account."
+fi
 
 # ------------------------------------------------------------
 # Password and account helpers
@@ -611,40 +778,49 @@ for user in "${NORMAL_USERS[@]}"; do
 done
 
 # ------------------------------------------------------------
-# Fix authorized home directory ownership and top-level mode
+# Set every authorized user's canonical home directory
 # ------------------------------------------------------------
 
 echo
 echo "========================================"
-echo "Fixing authorized home directories"
+echo "Fixing every authorized home directory"
 echo "========================================"
 
+# Ensure the common home root itself is valid.
+install -d -m 755 -o root -g root -- "$HOME_ROOT"
+
+for user in "${ALL_AUTHORIZED[@]}"; do
+    fix_authorized_home "$user"
+done
+
+echo
+echo "Authorized home-directory verification:"
 for user in "${ALL_AUTHORIZED[@]}"; do
     local_user_exists "$user" || continue
 
-    home="$(get_user_home "$user")"
+    expected_home="${HOME_ROOT%/}/$user"
+    passwd_home="$(get_user_home "$user")"
     primary_group="$(id -gn "$user")"
 
-    if [[ -z "$home" || "$home" == "/" || ! -d "$home" ]]; then
-        echo "WARNING: No valid home directory for $user"
+    if [[ "$passwd_home" != "$expected_home" ]]; then
+        echo "FAIL: $user passwd home is $passwd_home; expected $expected_home"
         continue
     fi
 
-    if [[ -L "$home" ]]; then
-        echo "WARNING: Refusing to recursively change symlinked home: $home"
+    if [[ ! -d "$expected_home" ]]; then
+        echo "FAIL: $expected_home does not exist"
         continue
     fi
 
-    case "$(realpath -e -- "$home")" in
-        /home/*)
-            chown -R -h -- "$user:$primary_group" "$home"
-            chmod 750 -- "$home"
-            echo "Fixed $home for $user"
-            ;;
-        *)
-            echo "WARNING: Home for $user is outside /home; skipped: $home"
-            ;;
-    esac
+    owner_group="$(stat -c '%U:%G' "$expected_home")"
+    mode="$(stat -c '%a' "$expected_home")"
+
+    if [[ "$owner_group" == "$user:$primary_group" &&
+          "$mode" == "$AUTHORIZED_HOME_MODE" ]]; then
+        echo "OK: $user -> $expected_home ($owner_group mode $mode)"
+    else
+        echo "FAIL: $user -> $expected_home ($owner_group mode $mode)"
+    fi
 done
 
 # ------------------------------------------------------------
@@ -658,6 +834,24 @@ echo "========================================"
 
 pwck -r || echo "WARNING: pwck reported issues."
 grpck -r || echo "WARNING: grpck reported issues."
+
+echo
+echo "UID-0 accounts:"
+awk -F: '$3 == 0 {print $1 ":" $3 ":" $6 ":" $7}' /etc/passwd
+
+if awk -F: '$3 == 0 && $1 != "root" {found=1} END {exit !found}' /etc/passwd; then
+    echo "WARNING: UID-0 root imposters still exist."
+else
+    echo "PASS: root is the only UID-0 account."
+fi
+
+echo
+echo "Authorized homes:"
+for user in "${ALL_AUTHORIZED[@]}"; do
+    local_user_exists "$user" || continue
+    home="$(get_user_home "$user")"
+    printf '%s:%s:%s:%s\n'         "$user"         "$home"         "$(stat -c '%U:%G' "$home" 2>/dev/null || echo missing)"         "$(stat -c '%a' "$home" 2>/dev/null || echo missing)"
+done
 
 echo
 echo "Human users:"
