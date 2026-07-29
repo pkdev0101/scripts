@@ -158,3 +158,41 @@ set_limit "root" "soft" "core" "0"
 set_limit "root" "hard" "core" "0"
 
 echo "Core dump limits applied to $limits_path"
+echo " "
+
+set_systemd_conf() {
+    local file="$1" section="$2" key="$3" value="$4"
+
+    if ! [[ -f "$file" ]]; then
+        echo "$file not found - it will be created"
+        sudo mkdir -p "$(dirname "$file")"
+        sudo touch "$file"
+    fi
+
+    # Remove any existing occurrence of this key (commented or not, in any
+    # section) so it can be re-added once, in the right place.
+    sudo sed -i -E "/^[[:space:]]*#?[[:space:]]*${key}[[:space:]]*=/d" "$file"
+
+    if sudo grep -qE "^[[:space:]]*\[${section}\][[:space:]]*$" "$file"; then
+        sudo sed -i -E "0,/^[[:space:]]*\[${section}\][[:space:]]*$/{s//[${section}]\n${key}=${value}/}" "$file"
+    else
+        printf '\n[%s]\n%s=%s\n' "$section" "$key" "$value" | sudo tee -a "$file" > /dev/null
+    fi
+}
+
+echo "Applying LOGIND.conf and RESOLVED.conf settings (ICC-2024)"
+
+set_systemd_conf "/etc/systemd/logind.conf" "Login" "KillUserProcesses" "yes"
+set_systemd_conf "/etc/systemd/resolved.conf" "Resolve" "LLMNR" "no"
+
+echo "KillUserProcesses=yes set in /etc/systemd/logind.conf"
+echo "LLMNR=no set in /etc/systemd/resolved.conf"
+
+if command -v systemctl >/dev/null 2>&1; then
+    if systemctl is-active --quiet systemd-resolved 2>/dev/null; then
+        sudo systemctl restart systemd-resolved
+        echo "systemd-resolved restarted to apply LLMNR setting"
+    fi
+    echo "NOTE: logind.conf changes require restarting systemd-logind (or a reboot) to take effect."
+    echo "      Restarting systemd-logind can disrupt active sessions, so it was not done automatically."
+fi
