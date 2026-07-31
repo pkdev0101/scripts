@@ -1,5 +1,5 @@
 # Date to compare file modifications
-$targetDate = Get-Date "2025-01-01"
+$targetDate = Get-Date "2026-07-20"
 
 # Directories to scan
 $scanDirectories = @("C:\Users", "C:\Temp", "C:\Downloads", "C:\Windows")
@@ -26,7 +26,7 @@ function Scan-RecentFiles {
                 Add-Content -Path $logFile -Value "File: $($file.FullName) | Modified: $($file.LastWriteTime)"
             }
         } catch {
-            Write-Warning "Error accessing $directory: $_"
+            Write-Warning "Error accessing ${directory}: $_"
         }
     }
 
