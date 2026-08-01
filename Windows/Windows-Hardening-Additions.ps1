@@ -61,7 +61,8 @@ $servicesToDisable = @(
     "XblGameSave",
     "XboxNetApiSvc",
     "NetTcpPortSharing",# Net.Tcp Port Sharing Service - not needed outside WCF/net.tcp hosting
-    "InstallService"    # Microsoft Store Install Service - not needed outside Store app installs
+    "InstallService",   # Microsoft Store Install Service - not needed outside Store app installs
+    "SSDPSRV"           # SSDP Discovery - UPnP device discovery, abusable for recon/lateral movement
 )
 
 foreach ($svc in $servicesToDisable) {
@@ -86,6 +87,12 @@ foreach ($svc in @("EventLog", "CryptSvc", "BFE")) {
 # Data Execution Prevention policy (OptIn/OptOut/AlwaysOn/AlwaysOff) is boot configuration data,
 # not a registry setting - only bcdedit can set it. AlwaysOn covers "all programs and services".
 bcdedit /set "{current}" nx AlwaysOn | Out-Null
+
+# Whether a test-signed kernel driver is allowed to load is boot configuration data, not something
+# the "Code signing for device drivers" GPO (BehaviorOnFailedVerify, set in Windows-Hardening.ps1)
+# controls - that policy only governs new driver installs. This is what blocks already-present
+# test-signed drivers from loading at boot.
+bcdedit /set testsigning off | Out-Null
 
 # Disable NetBIOS over TCP/IP on all adapters - mitigates NBT-NS poisoning (Responder-style attacks),
 # complements the LLMNR disable (EnableMulticast=0) already set in Windows-Hardening.ps1.
@@ -181,6 +188,17 @@ Set-MpPreference -DisableEmailScanning $false -ErrorAction SilentlyContinue
 Set-MpPreference -DisableScanningArchiveFiles $false -ErrorAction SilentlyContinue
 Set-MpPreference -HighThreatDefaultAction 5 -ErrorAction SilentlyContinue
 Set-MpPreference -EnableControlledFolderAccess Enabled -ErrorAction SilentlyContinue
+Set-MpPreference -ExclusionExtension @() -ErrorAction SilentlyContinue
+Set-MpPreference -ExclusionPath @() -ErrorAction SilentlyContinue
+Set-MpPreference -ExclusionProcess @() -ErrorAction SilentlyContinue
+Set-MpPreference -ScanNetworkFiles $true -ErrorAction SilentlyContinue
+Set-MpPreference -DisableBehaviorMonitoring $false -ErrorAction SilentlyContinue
+
+# Firewall unicast-response block, reinforcing the DisableUnicastResponsesToMulticastBroadcast
+# registry values already set per-profile in Windows-Hardening.ps1.
+Set-NetFirewallProfile -Name Domain -AllowUnicastResponseToMulticast False -ErrorAction SilentlyContinue
+Set-NetFirewallProfile -Name Private -AllowUnicastResponseToMulticast False -ErrorAction SilentlyContinue
+Set-NetFirewallProfile -Name Public -AllowUnicastResponseToMulticast False -ErrorAction SilentlyContinue
 
 # ============================================================
 # 7. Credential theft / lateral-movement hardening
