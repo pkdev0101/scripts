@@ -59,7 +59,9 @@ $servicesToDisable = @(
     "lfsvc",            # Geolocation Service
     "XblAuthManager",
     "XblGameSave",
-    "XboxNetApiSvc"
+    "XboxNetApiSvc",
+    "NetTcpPortSharing",# Net.Tcp Port Sharing Service - not needed outside WCF/net.tcp hosting
+    "InstallService"    # Microsoft Store Install Service - not needed outside Store app installs
 )
 
 foreach ($svc in $servicesToDisable) {
@@ -68,6 +70,22 @@ foreach ($svc in $servicesToDisable) {
         Set-Service -Name $svc -StartupType Disabled -ErrorAction SilentlyContinue
     }
 }
+
+# Windows Event Log, Cryptographic Services, and the Base Filtering Engine are sometimes shipped
+# stopped/disabled as an injected vulnerability - re-enable and start them. A disabled EventLog
+# blinds every auditpol setting configured elsewhere in this script; a disabled CryptSvc breaks
+# certificate/signature validation for other apps and services; a disabled BFE breaks Windows
+# Firewall entirely (the `netsh advfirewall ... state on` calls above depend on it running).
+foreach ($svc in @("EventLog", "CryptSvc", "BFE")) {
+    if (Get-Service -Name $svc -ErrorAction SilentlyContinue) {
+        Set-Service -Name $svc -StartupType Automatic -ErrorAction SilentlyContinue
+        Start-Service -Name $svc -ErrorAction SilentlyContinue
+    }
+}
+
+# Data Execution Prevention policy (OptIn/OptOut/AlwaysOn/AlwaysOff) is boot configuration data,
+# not a registry setting - only bcdedit can set it. AlwaysOn covers "all programs and services".
+bcdedit /set "{current}" nx AlwaysOn | Out-Null
 
 # Disable NetBIOS over TCP/IP on all adapters - mitigates NBT-NS poisoning (Responder-style attacks),
 # complements the LLMNR disable (EnableMulticast=0) already set in Windows-Hardening.ps1.
@@ -85,6 +103,23 @@ Get-CimInstance -ClassName Win32_NetworkAdapterConfiguration -Filter "TcpipNetbi
 # password policy live in the SAM/LSA database, not the registry. `net accounts` is the
 # real mechanism for a non-domain-joined host.
 net accounts /minpwlen:14 /maxpwage:60 /minpwage:1 /uniquepw:24 /lockoutthreshold:5 /lockoutduration:30 /lockoutwindow:30
+
+# `net accounts` has no switch for password complexity or reversible encryption - both flags
+# only live in the local security policy database and have to go through secedit. (The
+# StorePasswordsReversibleEncryption line that used to be in Windows-Hardening.ps1 was under a
+# fabricated registry path and was a silent no-op, same as the old PasswordComplexity attempt.)
+$pwComplexityInfPath = "$env:TEMP\pwcomplexity.inf"
+@"
+[Unicode]
+Unicode=yes
+[Version]
+signature="`$CHICAGO`$"
+Revision=1
+[System Access]
+PasswordComplexity = 1
+ClearTextPassword = 0
+"@ | Out-File -FilePath $pwComplexityInfPath -Encoding unicode
+secedit /configure /db "$env:TEMP\secedit.sdb" /cfg $pwComplexityInfPath /areas SECURITYPOLICY
 
 # Disable the built-in Guest account.
 net user Guest /active:no
@@ -137,6 +172,15 @@ $asrRules = [ordered]@{
 foreach ($guid in $asrRules.Keys) {
     Add-MpPreference -AttackSurfaceReductionRules_Ids $guid -AttackSurfaceReductionRules_Actions Enabled -ErrorAction SilentlyContinue
 }
+
+# Defender preferences with no reliable registry/GPO backing - these only take effect through the
+# Set-MpPreference cmdlet. Reinforces DisableRealtimeMonitoring=0 (already set via policy registry
+# in Windows-Hardening.ps1) at the preference layer too, since local overrides get read here first.
+Set-MpPreference -DisableRealtimeMonitoring $false -ErrorAction SilentlyContinue
+Set-MpPreference -DisableEmailScanning $false -ErrorAction SilentlyContinue
+Set-MpPreference -DisableScanningArchiveFiles $false -ErrorAction SilentlyContinue
+Set-MpPreference -HighThreatDefaultAction 5 -ErrorAction SilentlyContinue
+Set-MpPreference -EnableControlledFolderAccess Enabled -ErrorAction SilentlyContinue
 
 # ============================================================
 # 7. Credential theft / lateral-movement hardening
