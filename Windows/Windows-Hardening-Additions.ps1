@@ -62,7 +62,8 @@ $servicesToDisable = @(
     "XboxNetApiSvc",
     "NetTcpPortSharing",# Net.Tcp Port Sharing Service - not needed outside WCF/net.tcp hosting
     "InstallService",   # Microsoft Store Install Service - not needed outside Store app installs
-    "SSDPSRV"           # SSDP Discovery - UPnP device discovery, abusable for recon/lateral movement
+    "SSDPSRV",          # SSDP Discovery - UPnP device discovery, abusable for recon/lateral movement
+    "upnphost"          # UPnP Device Host - depends on SSDPSRV, same UPnP recon/lateral-movement risk
 )
 
 foreach ($svc in $servicesToDisable) {
@@ -82,6 +83,16 @@ foreach ($svc in @("EventLog", "CryptSvc", "BFE")) {
         Set-Service -Name $svc -StartupType Automatic -ErrorAction SilentlyContinue
         Start-Service -Name $svc -ErrorAction SilentlyContinue
     }
+}
+
+# Windows Defender Advanced Threat Protection Service (Sense) - re-enable and start it if it's
+# merely stopped/disabled. NOTE: if it's actually missing from services.msc (service registry key
+# deleted, not just disabled), this Get-Service check silently skips it - that requires re-creating
+# the service registration (e.g. `sc.exe create Sense binPath= ...` with the correct path/deps for
+# this build, or a Windows Defender platform repair/reinstall) which isn't safe to hardcode here.
+if (Get-Service -Name "Sense" -ErrorAction SilentlyContinue) {
+    Set-Service -Name "Sense" -StartupType Automatic -ErrorAction SilentlyContinue
+    Start-Service -Name "Sense" -ErrorAction SilentlyContinue
 }
 
 # Data Execution Prevention policy (OptIn/OptOut/AlwaysOn/AlwaysOff) is boot configuration data,
@@ -109,7 +120,7 @@ Get-CimInstance -ClassName Win32_NetworkAdapterConfiguration -Filter "TcpipNetbi
 # (MinPasswordAge/MaxPasswordAge/PasswordComplexity/etc.) were no-ops: local account and
 # password policy live in the SAM/LSA database, not the registry. `net accounts` is the
 # real mechanism for a non-domain-joined host.
-net accounts /minpwlen:14 /maxpwage:60 /minpwage:1 /uniquepw:24 /lockoutthreshold:5 /lockoutduration:30 /lockoutwindow:30
+net accounts /minpwlen:14 /maxpwage:90 /minpwage:30 /uniquepw:24 /lockoutthreshold:5 /lockoutduration:30 /lockoutwindow:30
 
 # `net accounts` has no switch for password complexity or reversible encryption - both flags
 # only live in the local security policy database and have to go through secedit. (The
@@ -186,19 +197,25 @@ foreach ($guid in $asrRules.Keys) {
 Set-MpPreference -DisableRealtimeMonitoring $false -ErrorAction SilentlyContinue
 Set-MpPreference -DisableEmailScanning $false -ErrorAction SilentlyContinue
 Set-MpPreference -DisableScanningArchiveFiles $false -ErrorAction SilentlyContinue
-Set-MpPreference -HighThreatDefaultAction 5 -ErrorAction SilentlyContinue
+Set-MpPreference -HighThreatDefaultAction Quarantine -ErrorAction SilentlyContinue
 Set-MpPreference -EnableControlledFolderAccess Enabled -ErrorAction SilentlyContinue
 Set-MpPreference -ExclusionExtension @() -ErrorAction SilentlyContinue
 Set-MpPreference -ExclusionPath @() -ErrorAction SilentlyContinue
 Set-MpPreference -ExclusionProcess @() -ErrorAction SilentlyContinue
 Set-MpPreference -ScanNetworkFiles $true -ErrorAction SilentlyContinue
 Set-MpPreference -DisableBehaviorMonitoring $false -ErrorAction SilentlyContinue
+Set-MpPreference -CheckForSignaturesBeforeRunningScan $true -ErrorAction SilentlyContinue
+Set-MpPreference -DisableScriptScanning $false -ErrorAction SilentlyContinue
+Set-MpPreference -DisableIOAVProtection $false -ErrorAction SilentlyContinue
 
-# Firewall unicast-response block, reinforcing the DisableUnicastResponsesToMulticastBroadcast
-# registry values already set per-profile in Windows-Hardening.ps1.
-Set-NetFirewallProfile -Name Domain -AllowUnicastResponseToMulticast False -ErrorAction SilentlyContinue
-Set-NetFirewallProfile -Name Private -AllowUnicastResponseToMulticast False -ErrorAction SilentlyContinue
-Set-NetFirewallProfile -Name Public -AllowUnicastResponseToMulticast False -ErrorAction SilentlyContinue
+# Firewall unicast-response and logging block. AllowUnicastResponseToMulticast reinforces the
+# DisableUnicastResponsesToMulticastBroadcast registry values already set per-profile in
+# Windows-Hardening.ps1. LogIgnored has no netsh equivalent (netsh only covers allowed/dropped),
+# so it can only be set through this cmdlet.
+foreach ($fwProfile in @("Domain", "Private", "Public")) {
+    Set-NetFirewallProfile -Name $fwProfile -AllowUnicastResponseToMulticast False `
+        -LogAllowed True -LogBlocked True -LogIgnored True -ErrorAction SilentlyContinue
+}
 
 # ============================================================
 # 7. Credential theft / lateral-movement hardening

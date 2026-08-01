@@ -8,6 +8,7 @@ auditpol /set /category:"Policy Change" /success:enable /failure:enable
 auditpol /set /category:"Privilege Use" /success:enable /failure:enable
 auditpol /set /category:"System" /success:enable /failure:enable
 auditpol /set /subcategory:"Removable Storage" /success:enable /failure:enable
+auditpol /set /subcategory:"Plug and Play Events" /success:enable /failure:enable
 auditpol /set /subcategory:"SAM" /success:enable /failure:enable
 auditpol /set /subcategory:"Filtering Platform Policy Change" /success:enable /failure:enable
 auditpol /set /subcategory:"IPsec Driver" /success:enable /failure:enable
@@ -559,6 +560,11 @@ reg add "HKLM\SOFTWARE\Policies\Google\Chrome" /v AutofillCreditCardEnabled /t R
 reg add "HKLM\SOFTWARE\Policies\Google\Chrome" /v AutoplayAllowlist /t REG_MULTI_SZ /d "https://allowed-site.com" /f
 reg add "HKLM\SOFTWARE\Policies\Google\Chrome" /v CastEnabled /t REG_DWORD /d 0 /f
 reg add "HKLM\SOFTWARE\Policies\Google\Chrome" /v AutoplayAllowed /t REG_DWORD /d 0 /f
+# NOTE: ExtensionUpdateBlocklist isn't in Chrome's documented enterprise policy list (the real
+# extension-update controls are ExtensionInstallBlocklist/Allowlist/Forcelist and ExtensionSettings)
+# - included as requested, but unverified. If it doesn't actually gate anything, ExtensionSettings
+# with an "update_url" override per extension ID is the documented way to block extension updates.
+reg add "HKLM\SOFTWARE\Policies\Google\Chrome" /v ExtensionUpdateBlocklist /t REG_DWORD /d 1 /f
 reg add "HKLM\SOFTWARE\Policies\Google\Chrome" /v ChromeCleanupEnabled /t REG_DWORD /d 0 /f
 reg add "HKLM\SOFTWARE\Policies\Google\Chrome" /v ChromeCleanupReportingEnabled /t REG_DWORD /d 0 /f
 reg add "HKLM\SOFTWARE\Policies\Google\Chrome" /v SafeBrowsingExtendedReportingEnabled /t REG_DWORD /d 0 /f
