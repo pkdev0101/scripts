@@ -119,6 +119,31 @@ else {
 }
 
 # ===========================================================================
+# 6b. User Rights Assignment - who can actually log on via RDP
+# ===========================================================================
+# Group membership (section 7 below) alone doesn't restrict RDP logon: the
+# SeRemoteInteractiveLogonRight/SeDenyRemoteInteractiveLogonRight privileges
+# live in the SAM/LSA policy database (same place password complexity and
+# reversible-encryption policy live - see Windows-Hardening-Additions.ps1) and
+# are what Windows actually checks at logon time. This explicitly locks RDP
+# logon rights to Administrators + Remote Desktop Users, and explicitly denies
+# Guests, replacing whatever the image shipped with (which may have included
+# broader groups like "Everyone" or "Users" as an injected vulnerability).
+# Well-known SIDs are used so this is locale-independent.
+$rdpRightsInfPath = "$env:TEMP\rdp_user_rights.inf"
+@"
+[Unicode]
+Unicode=yes
+[Version]
+signature="`$CHICAGO`$"
+Revision=1
+[Privilege Rights]
+SeRemoteInteractiveLogonRight = *S-1-5-32-544,*S-1-5-32-555
+SeDenyRemoteInteractiveLogonRight = *S-1-5-32-546
+"@ | Out-File -FilePath $rdpRightsInfPath -Encoding unicode
+secedit /configure /db "$env:TEMP\secedit.sdb" /cfg $rdpRightsInfPath /areas USER_RIGHTS
+
+# ===========================================================================
 # 7. Remote Desktop Users group membership
 # ===========================================================================
 if ($AuthorizedRemoteDesktopUsers.Count -gt 0) {
