@@ -204,6 +204,7 @@ Set-MpPreference -ExclusionPath @() -ErrorAction SilentlyContinue
 Set-MpPreference -ExclusionProcess @() -ErrorAction SilentlyContinue
 Set-MpPreference -ExclusionIPAddress @() -ErrorAction SilentlyContinue
 Set-MpPreference -ScanNetworkFiles $true -ErrorAction SilentlyContinue
+Set-MpPreference -DisableScanningMappedNetworkDrivesForFullScan $false -ErrorAction SilentlyContinue
 Set-MpPreference -DisableBehaviorMonitoring $false -ErrorAction SilentlyContinue
 Set-MpPreference -CheckForSignaturesBeforeRunningScan $true -ErrorAction SilentlyContinue
 Set-MpPreference -DisableScriptScanning $false -ErrorAction SilentlyContinue
