@@ -199,6 +199,7 @@ reg ADD HKLM\SOFTWARE\Policies\Microsoft\Windows\EventLog\System /v MaxSize /t R
 reg ADD "HKLM\SOFTWARE\Policies\Microsoft\Windows NT\Rpc" /v RestrictRemoteClients /t REG_DWORD /d 1 /f
 reg ADD HKLM\SOFTWARE\Policies\Microsoft\Windows\LanmanWorkstation /v AllowInsecureGuestAuth /t REG_DWORD /d 0 /f
 reg ADD "HKLM\SOFTWARE\Policies\Microsoft\Windows\Group Policy\{35378EAC-683F-11D2-A89A-00C04FBBCFA2}" /v NoGPOListChanges /t REG_DWORD /d 0 /f
+reg ADD "HKLM\SOFTWARE\Policies\Microsoft\Windows\Group Policy\{827D319E-6EAC-11D2-A4EA-00C04F79F83A}" /v NoGPOListChanges /t REG_DWORD /d 0 /f
 reg ADD HKLM\SOFTWARE\Policies\Microsoft\Power\PowerSettings\0e796bdb-100d-47d6-a2d5-f7d2daa51f51 /v DCSettingIndex /t REG_DWORD /d 1 /f
 reg ADD HKLM\SOFTWARE\Policies\Microsoft\Power\PowerSettings\0e796bdb-100d-47d6-a2d5-f7d2daa51f51 /v ACSettingIndex /t REG_DWORD /d 1 /f
 reg ADD "HKLM\SOFTWARE\Policies\Microsoft\Internet Explorer\Feeds" /v DisableEnclosureDownload /t REG_DWORD /d 1 /f
@@ -424,6 +425,7 @@ reg add "HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google\Chrome" /v MinimumSSLVersio
 # this registry key - boolean/integer prefs as REG_DWORD, matching the pref's real about:config type.
 reg add "HKLM\SOFTWARE\Policies\Mozilla\Firefox\Preferences" /v "privacy.firstparty.isolate" /t REG_DWORD /d 1 /f
 reg add "HKLM\SOFTWARE\Policies\Mozilla\Firefox\Preferences" /v "security.tls.version.min" /t REG_DWORD /d 3 /f
+reg add "HKLM\SOFTWARE\Policies\Mozilla\Firefox\Preferences" /v "dom.disable_window_move_resize" /t REG_DWORD /d 1 /f
 
 reg add HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\PowerShell\1\ShellIds\Microsoft.PowerShell /v ExecutionPolicy /t REG_SZ /d RemoteSigned /f
 # NOTE: user-rights assignment (SeXxxPrivilege/SeXxxLogonRight) and local account/password policy

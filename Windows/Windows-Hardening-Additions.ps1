@@ -198,6 +198,7 @@ Set-MpPreference -DisableRealtimeMonitoring $false -ErrorAction SilentlyContinue
 Set-MpPreference -DisableEmailScanning $false -ErrorAction SilentlyContinue
 Set-MpPreference -DisableScanningArchiveFiles $false -ErrorAction SilentlyContinue
 Set-MpPreference -HighThreatDefaultAction Quarantine -ErrorAction SilentlyContinue
+Set-MpPreference -SevereThreatDefaultAction Quarantine -ErrorAction SilentlyContinue
 Set-MpPreference -EnableControlledFolderAccess Enabled -ErrorAction SilentlyContinue
 Set-MpPreference -ExclusionExtension @() -ErrorAction SilentlyContinue
 Set-MpPreference -ExclusionPath @() -ErrorAction SilentlyContinue
