@@ -121,6 +121,23 @@ echo "Backup created:"
 echo "$backup_directory/ssh"
 
 ###############################################################################
+# Login banner
+###############################################################################
+
+banner_path="$("$SSHD_BIN" -T -f "$SSHD_CONFIG" 2>/dev/null | awk '$1 == "banner" {print $2}')"
+disable_banner=false
+
+if [[ -n "$banner_path" && "$banner_path" != "none" ]]; then
+    echo
+    echo "An SSH login banner is currently configured: $banner_path"
+    read -rp "Disable the banner (Banner none) and delete $banner_path? [y/N] " banner_reply || banner_reply="n"
+
+    if [[ "$banner_reply" =~ ^[Yy]$ ]]; then
+        disable_banner=true
+    fi
+fi
+
+###############################################################################
 # Build hardened sshd_config
 ###############################################################################
 
@@ -159,6 +176,11 @@ awk \
 sed -Ei \
     '/^[[:space:]]*Port[[:space:]]+[0-9]+[[:space:]]*($|#)/Id' \
     "$temporary_base"
+
+banner_directive=""
+if [[ "$disable_banner" == true ]]; then
+    banner_directive=$'\nBanner none\n'
+fi
 
 cat > "$temporary_block" <<EOF
 # BEGIN MANAGED SSH HARDENING
@@ -247,7 +269,7 @@ Compression no
 UseDNS no
 PrintLastLog yes
 LogLevel VERBOSE
-
+${banner_directive}
 # END MANAGED SSH HARDENING
 
 EOF
@@ -551,6 +573,11 @@ fi
 
 echo "Configuration syntax is valid."
 
+if [[ "$disable_banner" == true && -f "$banner_path" ]]; then
+    rm -f "$banner_path"
+    echo "Removed SSH banner file: $banner_path"
+fi
+
 ###############################################################################
 # Confirm effective port
 ###############################################################################
@@ -710,7 +737,7 @@ echo "============================================================"
 
 "$SSHD_BIN" -T -f "$SSHD_CONFIG" |
     grep -E \
-    '^(port|permitrootlogin|pubkeyauthentication|authenticationmethods|authorizedkeysfile|passwordauthentication|kbdinteractiveauthentication|permitemptypasswords|permituserenvironment|strictmodes|usepam|ignorerhosts|hostbasedauthentication|logingracetime|maxauthtries|maxsessions|maxstartups|clientaliveinterval|clientalivecountmax|allowagentforwarding|allowtcpforwarding|allowstreamlocalforwarding|gatewayports|x11forwarding|permitunnel|compression|usedns|printlastlog|loglevel|kexalgorithms|ciphers|macs|hostkeyalgorithms) '
+    '^(port|permitrootlogin|pubkeyauthentication|authenticationmethods|authorizedkeysfile|passwordauthentication|kbdinteractiveauthentication|permitemptypasswords|permituserenvironment|strictmodes|usepam|ignorerhosts|hostbasedauthentication|logingracetime|maxauthtries|maxsessions|maxstartups|clientaliveinterval|clientalivecountmax|allowagentforwarding|allowtcpforwarding|allowstreamlocalforwarding|gatewayports|x11forwarding|permitunnel|compression|usedns|printlastlog|loglevel|kexalgorithms|ciphers|macs|hostkeyalgorithms|banner) '
 
 echo "============================================================"
 
