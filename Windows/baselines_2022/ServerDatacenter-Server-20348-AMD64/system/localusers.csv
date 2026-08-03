@@ -1,0 +1,6 @@
+﻿"Name","Enabled","PasswordRequired","PasswordExpires","PasswordLastSet","LastLogon","Description"
+"Administrator","True","True",,,,"Built-in account for administering the computer/domain"
+"DefaultAccount","False","False",,,,"A user account managed by the system."
+"Guest","False","False",,,,"Built-in account for guest access to the computer/domain"
+"vkama","True","False",,"8/2/2026 7:05:55 PM","8/2/2026 7:06:15 PM",""
+"WDAGUtilityAccount","False","True",,"8/2/2026 7:04:18 PM",,"A user account managed and used by the system for Windows Defender Application Guard scenarios."

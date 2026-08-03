@@ -1,0 +1,835 @@
+<#
+.SYNOPSIS
+    One-command triage: collect a snapshot, auto-match a stored baseline, diff, report.
+
+.DESCRIPTION
+    NOTE: This version performs no ACL or ownership analysis. Findings are based
+    on file additions/removals/modifications, persistence mechanisms, and
+    baseline-independent heuristics.
+
+    LIBRARY LAYOUT (created by -Import):
+        <Library>\
+            index.csv
+            ServerDatacenter-Server-17763-AMD64\    <- 2019 Datacenter, Desktop Exp
+            ServerStandard-ServerCore-20348-AMD64\  <- 2022 Standard, Core
+            ServerDatacenter-Server-26100-AMD64\    <- 2025 Datacenter, Desktop Exp
+
+.EXAMPLE
+    # ONE-TIME, per clean image:
+    .\Collect-Snapshot.ps1 -OutDir C:\snap-clean -Label clean -Hash
+    .\Compare-Snapshot.ps1 -Import C:\snap-clean -Library E:\baselines
+
+.EXAMPLE
+    # ON A SUSPECT IMAGE - the single command:
+    .\Compare-Snapshot.ps1 -Library E:\baselines -Collect
+
+.EXAMPLE
+    # Explicit folders, or no baseline at all:
+    .\Compare-Snapshot.ps1 -Clean C:\snap-clean -Suspect C:\snap-sus
+    .\Compare-Snapshot.ps1 -Collect -HeuristicsOnly
+#>
+
+[CmdletBinding(DefaultParameterSetName='Library')]
+param(
+    [Parameter(ParameterSetName='Library')]
+    [Parameter(ParameterSetName='Import', Mandatory)]
+    [string]$Library,
+
+    [Parameter(ParameterSetName='Import', Mandatory)]
+    [string]$Import,
+
+    [Parameter(ParameterSetName='Explicit', Mandatory)]
+    [string]$Clean,
+
+    [Parameter(ParameterSetName='Explicit')]
+    [Parameter(ParameterSetName='Library')]
+    [string]$Suspect,
+
+    [Parameter(ParameterSetName='Library')]
+    [Parameter(ParameterSetName='Explicit')]
+    [switch]$Collect,
+
+    [string]$OutDir,
+    [switch]$Hash,              # passthrough to the collector
+    [switch]$HeuristicsOnly,
+    [switch]$Force              # proceed on edition/install-type mismatch
+)
+
+$ErrorActionPreference = 'Stop'
+$sw = [Diagnostics.Stopwatch]::StartNew()
+$scriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
+
+function Say  ($m,$c='Gray') { Write-Host $m -ForegroundColor $c }
+function Head ($m) { Write-Host ""; Write-Host "=== $m ===" -ForegroundColor Cyan }
+$report = New-Object System.Collections.Generic.List[string]
+function Log-Report ($s) { $report.Add($s); Write-Host $s }
+
+# ===========================================================================
+# LIBRARY INDEX
+# ===========================================================================
+function Update-Index([string]$lib) {
+    $rows = @()
+    Get-ChildItem $lib -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+        $mf = Join-Path $_.FullName 'manifest.csv'
+        if (Test-Path $mf) {
+            $m = Import-Csv $mf
+            $rows += [pscustomobject]@{
+                Folder=$_.Name; BaselineKey=$m.BaselineKey; OS=$m.OS
+                EditionID=$m.EditionID; InstallType=$m.InstallType
+                Build=$m.Build; UBR=$m.UBR; Arch=$m.Arch
+                Hashed=$m.Hashed; Entries=$m.Entries; Collected=$m.Collected
+            }
+        }
+    }
+    $rows | Sort-Object Build, UBR | Export-Csv (Join-Path $lib 'index.csv') -NoTypeInformation -Encoding UTF8
+    return $rows
+}
+
+# ===========================================================================
+# IMPORT MODE
+# ===========================================================================
+if ($PSCmdlet.ParameterSetName -eq 'Import') {
+    Head "Importing baseline"
+    $mf = Join-Path $Import 'manifest.csv'
+    if (-not (Test-Path $mf)) { throw "No manifest.csv in '$Import'." }
+    $m = Import-Csv $mf
+    if (-not $m.BaselineKey) { throw "manifest.csv has no BaselineKey - recollect with the current Collect-Snapshot.ps1." }
+
+    $null = New-Item -ItemType Directory -Force -Path $Library
+    $dest = Join-Path $Library $m.BaselineKey
+
+    if (Test-Path $dest) {
+        $old = Import-Csv (Join-Path $dest 'manifest.csv')
+        Say "  Existing: build $($old.Build).$($old.UBR), collected $($old.Collected)" 'Yellow'
+        Say "  Incoming: build $($m.Build).$($m.UBR), collected $($m.Collected)" 'Yellow'
+        if (-not $Force) {
+            if ((Read-Host "  Overwrite? (y/N)") -notmatch '^y') { Say "  Aborted." 'Yellow'; exit 0 }
+        }
+        Remove-Item $dest -Recurse -Force
+    }
+
+    Copy-Item $Import $dest -Recurse -Force
+    $idx = Update-Index $Library
+    Say ""
+    Say "  Imported as: $($m.BaselineKey)" 'Green'
+    Say "  $($m.OS) | build $($m.Build).$($m.UBR) | $($m.InstallType) | $($m.Entries) entries" 'Green'
+    Say ""
+    Say "Library contents:" 'Cyan'
+    $idx | Select-Object BaselineKey, OS, Build, UBR, Hashed, Entries | Format-Table -AutoSize
+    exit 0
+}
+
+# ===========================================================================
+# COLLECT
+# ===========================================================================
+if (-not $OutDir) { $OutDir = Join-Path $scriptDir "triage-$env:COMPUTERNAME-$(Get-Date -Format yyyyMMdd-HHmmss)" }
+$null = New-Item -ItemType Directory -Force -Path $OutDir
+
+if ($Collect) {
+    Head "Collecting snapshot"
+    $collector = Join-Path $scriptDir 'Collect-Snapshot.ps1'
+    if (-not (Test-Path $collector)) { throw "Collect-Snapshot.ps1 not found in $scriptDir" }
+    $Suspect = Join-Path $OutDir 'snapshot'
+    & $collector -OutDir $Suspect -Label 'suspect' -Hash:$Hash
+    if (-not (Test-Path (Join-Path $Suspect 'manifest.csv'))) { throw "Collection failed - no manifest produced." }
+}
+if (-not $Suspect) { throw "Specify -Suspect <folder> or use -Collect." }
+$ms = Import-Csv (Join-Path $Suspect 'manifest.csv')
+
+# ===========================================================================
+# BASELINE SELECTION
+# ===========================================================================
+$mc = $null; $baselineDir = $null; $driftWarn = @()
+
+if ($HeuristicsOnly) {
+    Say "Heuristics-only mode - no baseline comparison." 'Yellow'
+}
+elseif ($Clean) {
+    $baselineDir = $Clean
+    $mc = Import-Csv (Join-Path $Clean 'manifest.csv')
+}
+elseif ($Library) {
+    Head "Selecting baseline"
+    if (-not (Test-Path $Library)) { throw "Library not found: $Library" }
+    $idx = Update-Index $Library
+    if (-not $idx) { throw "Library is empty. Import a baseline: -Import <snapshot> -Library $Library" }
+
+    Say "  Suspect key : $($ms.BaselineKey)  (UBR $($ms.UBR))"
+    $exact = @($idx | Where-Object { $_.BaselineKey -eq $ms.BaselineKey })
+
+    if ($exact.Count -ge 1) {
+        # If several UBRs are stored under one key, take the closest one.
+        $pick = $exact | Sort-Object @{ e = { [Math]::Abs([int]$_.UBR - [int]$ms.UBR) } } | Select-Object -First 1
+        $baselineDir = Join-Path $Library $pick.Folder
+        $mc = Import-Csv (Join-Path $baselineDir 'manifest.csv')
+        Say "  Matched     : $($pick.Folder)" 'Green'
+        if ($mc.UBR -ne $ms.UBR) {
+            $driftWarn += "PATCH DRIFT: baseline UBR $($mc.UBR) vs suspect UBR $($ms.UBR). Servicing noise expected; low-signal filtering widened."
+        }
+    }
+    else {
+        $near = @($idx | Where-Object { $_.Build -eq $ms.Build })
+        Say ""
+        Say "  No exact match for '$($ms.BaselineKey)'." 'Yellow'
+        $idx | Select-Object BaselineKey, Build, UBR, Entries | Format-Table -AutoSize | Out-String | Write-Host
+
+        if ($near.Count -ge 1 -and $Force) {
+            $baselineDir = Join-Path $Library $near[0].Folder
+            $mc = Import-Csv (Join-Path $baselineDir 'manifest.csv')
+            $driftWarn += "EDITION/INSTALL-TYPE MISMATCH: using '$($near[0].BaselineKey)' because -Force was given. Expect heavy false positives."
+            Say "  Forced match: $($near[0].Folder)" 'Yellow'
+        }
+        elseif ($near.Count -ge 1) {
+            Say "  Same build exists but edition/install type differs." 'Yellow'
+            Say "  Re-run with -Force to use it anyway, or -HeuristicsOnly to skip the diff." 'Yellow'
+            throw "No compatible baseline. Aborting rather than producing a misleading diff."
+        }
+        else {
+            Say "  Nothing for build $($ms.Build). Falling back to heuristics only." 'Yellow'
+            $HeuristicsOnly = $true
+        }
+    }
+}
+else { throw "Specify -Library, -Clean, or -HeuristicsOnly." }
+
+# ===========================================================================
+# OUTPUT HELPERS
+# ===========================================================================
+$reportsDir = Join-Path $OutDir 'reports'
+$null = New-Item -ItemType Directory -Force -Path $reportsDir
+
+# Master index: one line per report file, written at the end
+$masterLines = New-Object System.Collections.Generic.List[string]
+$masterLines.Add("IMAGE TRIAGE  -  $(Get-Date -Format 'u')")
+$masterLines.Add("")
+$masterLines.Add("Suspect : $($ms.OS)")
+$masterLines.Add("          build $($ms.Build).$($ms.UBR) | $($ms.InstallType) | $($ms.EditionID)")
+if ($mc) {
+    $masterLines.Add("Baseline: $($mc.OS)")
+    $masterLines.Add("          build $($mc.Build).$($mc.UBR) | $($mc.InstallType) | $($mc.EditionID)")
+    $masterLines.Add("          source: $baselineDir")
+} else {
+    $masterLines.Add("Baseline: NONE (heuristics only)")
+}
+foreach ($w in $driftWarn) { $masterLines.Add(""); $masterLines.Add("  !! $w") }
+$masterLines.Add("")
+$masterLines.Add(("{0,-44} {1,8}  {2}" -f 'Report file', 'Findings', 'Notes'))
+$masterLines.Add(("-" * 80))
+
+function Write-Report {
+    param(
+        [string]      $Name,
+        [string]      $Title,
+        [object[]]    $Rows,
+        [string]      $Notes  = '',
+        [scriptblock] $Fmt,
+        [int]         $Limit  = 200
+    )
+    $file  = Join-Path $reportsDir "$Name.txt"
+    $lines = New-Object System.Collections.Generic.List[string]
+    $sep   = "=" * 72
+    $lines.Add($sep)
+    $lines.Add(" $Title")
+    $lines.Add(" Generated : $(Get-Date -Format 'u')")
+    $lines.Add($sep)
+    $lines.Add("")
+
+    if (-not $Rows -or $Rows.Count -eq 0) {
+        $lines.Add("  (no findings)")
+    } else {
+        $shown = [Math]::Min($Rows.Count, $Limit)
+        for ($i = 0; $i -lt $shown; $i++) {
+            $lines.Add("  " + (& $Fmt $Rows[$i]))
+            $lines.Add("")
+        }
+        if ($Rows.Count -gt $Limit) {
+            $lines.Add("  ... $($Rows.Count - $Limit) additional rows not shown.")
+            $lines.Add("  Open the matching .csv in the parent folder for the full list.")
+        }
+    }
+
+    $lines | Out-File $file -Encoding UTF8
+    $count  = if ($Rows) { $Rows.Count } else { 0 }
+    $marker = if ($count -gt 0) { '  <<<' } else { '' }
+    $masterLines.Add(("{0,-44} {1,8}  {2}{3}" -f "$Name.txt", $count, $Notes, $marker))
+    Say ("  {0,-40} {1,5} findings" -f $Name, $count) $(if ($count) {'Yellow'} else {'DarkGray'})
+}
+
+# ===========================================================================
+# HEADER
+# ===========================================================================
+Log-Report "=================================================================="
+Log-Report " IMAGE TRIAGE REPORT   $(Get-Date -Format 'u')"
+Log-Report "=================================================================="
+Log-Report ""
+Log-Report "Suspect : $($ms.OS)"
+Log-Report "          build $($ms.Build).$($ms.UBR) | $($ms.InstallType) | $($ms.EditionID) | $($ms.Entries) entries"
+if ($mc) {
+    Log-Report "Baseline: $($mc.OS)"
+    Log-Report "          build $($mc.Build).$($mc.UBR) | $($mc.InstallType) | $($mc.EditionID) | $($mc.Entries) entries"
+    Log-Report "          source: $baselineDir"
+} else {
+    Log-Report "Baseline: NONE (heuristics only)"
+}
+foreach ($w in $driftWarn) { Log-Report ""; Log-Report "  !! $w" }
+$patchDrift = ($mc -and $mc.UBR -ne $ms.UBR)
+
+# ===========================================================================
+# DIFF - produces raw CSVs and in-memory arrays used by the reports below
+# ===========================================================================
+# ===========================================================================
+# PATCH DRIFT HANDLING
+# ===========================================================================
+# When baseline and suspect UBRs differ, servicing legitimately touches
+# thousands of files. Three layers filter these down to real findings:
+#
+#   Layer 1 - PATH filter:  known servicing directories are marked LowSignal
+#             and kept separate from high-signal results.
+#
+#   Layer 2 - CATROOT verify (patch drift only, hashed runs only):
+#             Windows signs every serviced binary. A file whose hash appears
+#             in the suspect's catroot catalog was placed by Windows Update,
+#             not by an attacker. Files NOT in the catalog after a patch are
+#             the ones that matter.
+#
+#   Layer 3 - EXTENSION focus: in patch-drift mode, only flag executable
+#             types for changed-file analysis. Data files (configs, XML,
+#             manifests) churn heavily across patches and have low attack value.
+#
+# The path filter always applies.
+# Layer 2+3 activate automatically when $patchDrift is true.
+# ---------------------------------------------------------------------------
+
+# Layer 1: path patterns whose churn is expected across any two boots
+$LowSignalBase = '\\WinSxS\\|\\DriverStore\\|\\assembly\\|\\Microsoft\.NET\\|\\SystemApps\\|\\InfusedApps\\|\\WindowsApps\\|\\Fonts\\|\\IME\\|\\Help\\|\\PolicyDefinitions\\|\\Containers\\|\\Speech'
+
+# Extra paths that churn specifically across patch levels
+$LowSignalPatch = '|\\servicing\\|\\CbsTemp\\|\\Catroot\\|\\Catroot2\\|\\INF\\|\\en-US\\|\\Resources\\|\\rescache\\|\\SoftwareDistribution\\|\\Panther\\|\\WinSxS\\|\\MUI\\|\\L10N\\|\\Setup\\|\\OEM\\|\\Provisioning\\'
+
+$LowSignal = $LowSignalBase
+if ($patchDrift) { $LowSignal += $LowSignalPatch }
+
+# Layer 2: build a HashSet of hashes trusted by the suspect's catroot
+# so changed files can be cleared if Windows Update put them there.
+$CatrootHashes = $null
+function Build-CatrootHashSet([string]$suspectRoot) {
+    # catroot2 holds the active catalog DB; catroot holds .cat files
+    # We read the .cat files directly via WinVerifyTrust-style query isn't
+    # available offline, so instead we use the catalog database exposed via
+    # the Cryptography provider - works on any running Windows install.
+    $hs = New-Object 'System.Collections.Generic.HashSet[string]'([StringComparer]::OrdinalIgnoreCase)
+    try {
+        $catDir = Join-Path $env:SystemRoot 'System32\catroot'
+        if (-not (Test-Path $catDir)) { return $hs }
+        # Use CryptCATAdminAcquireContext / CryptCATAdminCalcHashFromFileHandle
+        # is too deep for PowerShell. Instead use the COM-free approach:
+        # signtool or Get-AuthenticodeSignature on the .cat files gives us the
+        # list of member hashes via the [Security.Cryptography.X509Certificates]
+        # catalog extensions (not easily accessible).
+        #
+        # Practical alternative that works without extra tools:
+        # Parse every .cat file as a PKCS#7 signed data structure and extract
+        # the SpcIndirectDataContent (OID 1.3.6.1.4.1.311.2.1.4) member hashes.
+        # This is complex. Use the sfp/wfp-cache approach instead:
+        #
+        # The SFC protected-file hashes are in the component store under
+        # %WINDIR%\WinSxS\Manifests - but parsing those is also heavy.
+        #
+        # Simplest reliable approach: use certutil -hashfile output on each
+        # catroot .cat and cross-reference against what we see - still complex.
+        #
+        # BEST PRACTICAL OPTION for running on the suspect machine:
+        # Ask sigcheck / Get-FileHash on each file and check its cert chain,
+        # but that requires the suspect to be booted (which it is).
+        #
+        # We implement the fast path: use [System.Security.Cryptography.X509Certificates.X509Certificate2]
+        # to open each .cat, extract the SignerInfo attributes which contain
+        # the catalog member hashes as OID 1.3.6.1.4.1.311.12.2.1 (CAT_MEMBERINFO).
+        Get-ChildItem (Join-Path $env:SystemRoot 'System32\catroot') -Recurse -Filter '*.cat' -ErrorAction SilentlyContinue |
+            ForEach-Object {
+                try {
+                    $raw = [IO.File]::ReadAllBytes($_.FullName)
+                    $cms = New-Object System.Security.Cryptography.Pkcs.SignedCms
+                    $cms.Decode($raw)
+                    # Each SignerInfo UnsignedAttribute with OID 1.3.6.1.4.1.311.12.2.1
+                    # contains the member tag + SHA1/SHA256 hash of each covered file.
+                    foreach ($si in $cms.SignerInfos) {
+                        foreach ($attr in $si.UnsignedAttributes) {
+                            if ($attr.Oid.Value -eq '1.3.6.1.4.1.311.12.2.1') {
+                                # Value is a DER sequence; last 20 (SHA1) or 32 (SHA256) bytes are the hash
+                                $bytes = $attr.Values[0].RawData
+                                if ($bytes.Length -ge 20) {
+                                    $hash = [BitConverter]::ToString($bytes[($bytes.Length-32)..($bytes.Length-1)]).Replace('-','')
+                                    $null = $hs.Add($hash)
+                                    # also try SHA1 tail
+                                    $hash1 = [BitConverter]::ToString($bytes[($bytes.Length-20)..($bytes.Length-1)]).Replace('-','')
+                                    $null = $hs.Add($hash1)
+                                }
+                            }
+                        }
+                    }
+                } catch { }
+            }
+    } catch { }
+    return $hs
+}
+
+if ($patchDrift -and -not $HeuristicsOnly) {
+    Say "  Patch drift detected - building catroot hash catalog for Layer 2 filtering..."
+    # Only useful if the suspect snapshot was hashed
+    if ($ms.Hashed -eq 'True') {
+        try {
+            Add-Type -AssemblyName 'System.Security' -ErrorAction Stop
+            $CatrootHashes = Build-CatrootHashSet $Suspect
+            Say ("  Catroot catalog built: {0:n0} trusted hashes" -f $CatrootHashes.Count) 'Green'
+        } catch {
+            Say "  Catroot hash build skipped: $($_.Exception.Message)" 'Yellow'
+        }
+    } else {
+        Say "  Layer 2 (catroot) skipped - suspect snapshot was not hashed. Re-run collector with -Hash for better patch-drift filtering." 'Yellow'
+    }
+}
+
+# Executable extensions - Layer 3 focuses changed-file analysis on these only
+$ExeExt = @('.exe','.dll','.sys','.scr','.ocx','.cpl','.drv','.com',
+             '.ps1','.psm1','.bat','.cmd','.vbs','.js','.hta','.jar','.py')
+
+function Is-PatchNoise([string]$path, [string]$hashSus) {
+    # Returns true if this changed file is explainable by legitimate patching
+    if (-not $patchDrift) { return $false }
+    # Layer 1: path
+    if ($path -match $LowSignal) { return $true }
+    # Layer 2: catroot (only when catalog was built and hash is available)
+    if ($CatrootHashes -and $hashSus -and $hashSus -notmatch '<' -and $hashSus.Length -ge 20) {
+        if ($CatrootHashes.Contains($hashSus)) { return $true }
+    }
+    # Layer 3: non-executable types rarely matter for tampering in patch context
+    $ext = [IO.Path]::GetExtension($path).ToLowerInvariant()
+    if ($ExeExt -notcontains $ext -and $path -match '(?i)%WINDIR%') { return $true }
+    return $false
+}
+
+# ===========================================================================
+# DIFF - produces raw CSVs and in-memory arrays used by the reports below
+# ===========================================================================
+$addHi=@(); $chgHi=@()
+$svc=@(); $sdll=@(); $tsk=@(); $aut=@(); $usr=@(); $grp=@(); $lsn=@(); $shr=@(); $drv=@()
+
+function Diff-Csv {
+    param([string]$File, [string[]]$Key, [string]$OutName)
+    $pc = Join-Path (Join-Path $baselineDir 'system') $File
+    $ps = Join-Path (Join-Path $Suspect     'system') $File
+    if (-not (Test-Path $pc) -or -not (Test-Path $ps)) { return @() }
+    $A=@{}; Import-Csv $pc | ForEach-Object { $r=$_; $A[(($Key|ForEach-Object{$r.$_})-join'|')]=$r }
+    $B=@{}; Import-Csv $ps | ForEach-Object { $r=$_; $B[(($Key|ForEach-Object{$r.$_})-join'|')]=$r }
+    $out = New-Object System.Collections.Generic.List[object]
+    foreach ($k in $B.Keys) {
+        if (-not $A.ContainsKey($k)) {
+            $out.Add([pscustomobject]@{Change='ADDED';  Key=$k; Detail=($B[$k]|ConvertTo-Json -Compress)})
+        } else {
+            $d=@(); foreach ($p in $B[$k].PSObject.Properties.Name) { if ($A[$k].$p -ne $B[$k].$p){$d+="$p : [$($A[$k].$p)] -> [$($B[$k].$p)]"} }
+            if ($d.Count){$out.Add([pscustomobject]@{Change='MODIFIED';Key=$k;Detail=($d-join' ;; ')})}
+        }
+    }
+    foreach ($k in $A.Keys) {
+        if (-not $B.ContainsKey($k)){$out.Add([pscustomobject]@{Change='REMOVED';Key=$k;Detail=($A[$k]|ConvertTo-Json -Compress)})}
+    }
+    $out | Sort-Object Change,Key | Export-Csv (Join-Path $OutDir $OutName) -NoTypeInformation -Encoding UTF8
+    return $out
+}
+
+$added=New-Object System.Collections.Generic.List[object]
+$removed=New-Object System.Collections.Generic.List[object]
+$changed=New-Object System.Collections.Generic.List[object]
+
+if (-not $HeuristicsOnly) {
+    Head "Diffing against baseline"
+    Say "  Loading inventories..."
+    $cf=@{}; Import-Csv (Join-Path $baselineDir 'files.csv') | ForEach-Object { $cf[$_.Path]=$_ }
+    $sf=@{}; Import-Csv (Join-Path $Suspect     'files.csv') | ForEach-Object { $sf[$_.Path]=$_ }
+
+    # Check whether both snapshots include signature data.
+    # If either side has no Signed column at all we cannot use it for filtering.
+    $hasSigData = ($sf.Values | Select-Object -First 1).PSObject.Properties.Name -contains 'Signed'
+    if ($hasSigData) {
+        Say "  Signature data present - skipping validly-signed files from diff" 'Green'
+    } else {
+        Say "  No signature data in snapshots - rerun collector with -Hash to enable signature filtering" 'Yellow'
+    }
+
+    # A file is signature-cleared when:
+    #   - both snapshots have signature data, AND
+    #   - the suspect-side signature is Valid (attacker files are almost never signed), AND
+    #   - the file is NOT a script (scripts are always kept regardless - they are
+    #     trivially unsigned and attackers know this)
+    $ScriptExtRx = '(?i)\.(ps1|psm1|bat|cmd|vbs|vbe|js|jse|wsf|wsh|hta|py)$'
+    function Is-SignedClear([string]$path, [string]$suspectSigned) {
+        if (-not $hasSigData)                        { return $false }
+        if ($path -match $ScriptExtRx)               { return $false }   # never skip scripts
+        if ($suspectSigned -eq 'Valid')              { return $true  }
+        return $false
+    }
+
+    $patchCleared = 0
+    $sigCleared   = 0   # files skipped because suspect side has a valid signature
+
+    # --- additions ---
+    foreach ($p in $sf.Keys) {
+        if ($cf.ContainsKey($p)) { continue }
+        $r = $sf[$p]
+        if (Is-SignedClear $p $r.Signed) { $sigCleared++; continue }
+        $isLow = [bool]($p -match $LowSignal) -or (Is-PatchNoise $p '')
+        if ($isLow) { $patchCleared++ }
+        $added.Add([pscustomobject]@{
+            Path=$p; Type=$r.Type; Size=$r.Size; Created=$r.Created; Written=$r.Written
+            Attr=$r.Attr; Sha256=$r.Sha256; Signed=$r.Signed; LowSignal=$isLow
+        })
+    }
+
+    # --- removals ---
+    foreach ($p in $cf.Keys) {
+        if ($sf.ContainsKey($p)) { continue }
+        $r = $cf[$p]
+        # Keep removals even if the baseline copy was signed - a signed file being
+        # deleted can indicate defence evasion (e.g. SgrmLpac.exe being removed)
+        $isLow = [bool]($p -match $LowSignal)
+        $removed.Add([pscustomobject]@{Path=$p;Type=$r.Type;Size=$r.Size;LowSignal=$isLow})
+    }
+
+    # --- modifications ---
+    foreach ($p in $sf.Keys) {
+        if (-not $cf.ContainsKey($p)) { continue }
+        $a=$cf[$p]; $b=$sf[$p]; $d=@()
+        # For changed files: skip only if the SUSPECT side is validly signed.
+        # If an attacker replaced a file, the replacement won't have a valid sig.
+        # If the baseline was signed and the suspect is also still signed (patched
+        # by Windows Update), the catroot layer already handles that.
+        if (Is-SignedClear $p $b.Signed) { $sigCleared++; continue }
+        if ($a.Size  -ne $b.Size)  { $d+='SIZE' }
+        if ($a.Attr  -ne $b.Attr)  { $d+='ATTR' }
+        if ($a.Sha256 -and $b.Sha256 -and $a.Sha256 -ne $b.Sha256 -and $a.Sha256 -notmatch '<' -and $b.Sha256 -notmatch '<') { $d+='HASH' }
+        if (-not $d.Count -and $a.Written -ne $b.Written -and $a.Type -eq 'F') { $d+='MTIME' }
+        if ($d.Count) {
+            $isLow = Is-PatchNoise $p $b.Sha256
+            if ($isLow) { $patchCleared++ }
+            $changed.Add([pscustomobject]@{
+                Path=$p; Delta=($d-join',')
+                SizeClean=$a.Size; SizeSus=$b.Size
+                WrittenClean=$a.Written; WrittenSus=$b.Written
+                AttrClean=$a.Attr; AttrSus=$b.Attr
+                HashClean=$a.Sha256; HashSus=$b.Sha256
+                SignedClean=$a.Signed; SignedSus=$b.Signed
+                LowSignal=$isLow
+            })
+        }
+    }
+
+    Say ("  Signature filter skipped : {0:n0} validly-signed files" -f $sigCleared) $(if($sigCleared -gt 0){'Green'}else{'Gray'})
+    if ($patchDrift) {
+        Say ("  Patch-drift filter suppressed {0:n0} low-signal rows ({1} path filter, catroot L2, exe-focus L3)" -f $patchCleared, $(if($CatrootHashes){"+ $($CatrootHashes.Count) catalog hashes"}else{"only"})) 'Yellow'
+    }
+
+    $added   | Sort-Object LowSignal,Path | Export-Csv (Join-Path $OutDir 'files_added.csv')   -NoTypeInformation -Encoding UTF8
+    $removed | Sort-Object LowSignal,Path | Export-Csv (Join-Path $OutDir 'files_removed.csv') -NoTypeInformation -Encoding UTF8
+    $changed | Sort-Object LowSignal,Path | Export-Csv (Join-Path $OutDir 'files_changed.csv') -NoTypeInformation -Encoding UTF8
+
+    $addHi = @($added   | Where-Object { -not $_.LowSignal })
+    $chgHi = @($changed | Where-Object { -not $_.LowSignal })
+
+    $svc  = Diff-Csv 'services.csv'     @('Name')                     'services_diff.csv'
+    $sdll = Diff-Csv 'servicedlls.csv'  @('Service')                  'servicedlls_diff.csv'
+    $drv  = Diff-Csv 'drivers.csv'      @('Name')                     'drivers_diff.csv'
+    $tsk  = Diff-Csv 'tasks.csv'        @('Path')                     'tasks_diff.csv'
+    $aut  = Diff-Csv 'autoruns.csv'     @('Key','Name')               'autoruns_diff.csv'
+    $usr  = Diff-Csv 'localusers.csv'   @('Name')                     'accounts_diff.csv'
+    $grp  = Diff-Csv 'groupmembers.csv' @('Group','Member')           'groupmembers_diff.csv'
+    $lsn  = Diff-Csv 'listeners.csv'    @('LocalPort','LocalAddress') 'listeners_diff.csv'
+    $shr  = Diff-Csv 'shares.csv'       @('Name')                     'shares_diff.csv'
+    $null = Diff-Csv 'firewall.csv'     @('Name')                     'firewall_diff.csv'
+}
+
+# ===========================================================================
+# HEURISTICS
+# ===========================================================================
+$heur = New-Object System.Collections.Generic.List[object]
+function Add-Finding($sev,$cat,$item,$why){$heur.Add([pscustomobject]@{Severity=$sev;Category=$cat;Item=$item;Why=$why})}
+$sysPath = Join-Path $Suspect 'system'
+
+if (Test-Path (Join-Path $sysPath 'services.csv')) {
+    Import-Csv (Join-Path $sysPath 'services.csv') | ForEach-Object {
+        $p=$_.PathName; if (-not $p){return}
+        if ($p -notmatch '%WINDIR%|%PF%|%PF86%') { Add-Finding 'HIGH' 'ServiceOutsideSystemPaths' $_.Name $p }
+        if ($p -match '(?i)\\Users\\|\\Temp\\|%PD%|\\AppData\\|\\Public\\') { Add-Finding 'HIGH' 'ServiceInWritablePath' $_.Name $p }
+        if ($p -notmatch '^"' -and $p -match '\s.*\\') { Add-Finding 'MED' 'UnquotedServicePath' $_.Name $p }
+        if ($_.StartName -and $_.StartName -notmatch '(?i)LocalSystem|LocalService|NetworkService|NT AUTHORITY|NT SERVICE') {
+            Add-Finding 'MED' 'ServiceOddAccount' $_.Name $_.StartName }
+        if ($_.Sddl -match '(?i)\(A;[^)]*(?:RP|WP|DT|CC|SW|WD|WO)[^)]*;(?:BU|AU|IU|WD)\)') {
+            Add-Finding 'HIGH' 'ServiceWeakPermissions' $_.Name $_.Sddl }
+    }
+}
+if (Test-Path (Join-Path $sysPath 'autoruns.csv')) {
+    Import-Csv (Join-Path $sysPath 'autoruns.csv') | Where-Object {
+        $_.Value -match '(?i)\\Temp\\|\\AppData\\|%PD%|\\Users\\|\\Public\\|powershell|cmd\.exe|wscript|cscript|mshta|rundll32|regsvr32|certutil'
+    } | ForEach-Object { Add-Finding 'HIGH' 'SuspiciousAutorun' "$($_.Key)::$($_.Name)" $_.Value }
+}
+if (Test-Path (Join-Path $sysPath 'tasks.csv')) {
+    Import-Csv (Join-Path $sysPath 'tasks.csv') | Where-Object {
+        $_.Actions -match '(?i)powershell|cmd\.exe|mshta|wscript|cscript|rundll32|regsvr32|certutil|bitsadmin|curl|-enc|hidden|bypass'
+    } | ForEach-Object { Add-Finding 'HIGH' 'SuspiciousTask' $_.Path "$($_.UserId) :: $($_.Actions)" }
+}
+if (Test-Path (Join-Path $sysPath 'ads.csv')) {
+    Import-Csv (Join-Path $sysPath 'ads.csv') | Where-Object { $_.Stream -notmatch 'Zone.Identifier' } |
+        ForEach-Object { Add-Finding 'HIGH' 'AlternateDataStream' $_.Path "$($_.Stream) ($($_.Length) bytes)" }
+}
+if (Test-Path (Join-Path $sysPath 'groupmembers.csv')) {
+    Import-Csv (Join-Path $sysPath 'groupmembers.csv') |
+        Where-Object { $_.Group -match '(?i)^Administrators$' -and $_.Member -notmatch '(?i)Administrator$|Domain Admins' } |
+        ForEach-Object { Add-Finding 'MED' 'LocalAdminMember' $_.Member $_.Group }
+}
+if (Test-Path (Join-Path $Suspect 'files.csv')) {
+    Import-Csv (Join-Path $Suspect 'files.csv') | ForEach-Object {
+        if ($_.Type -ne 'F') { return }
+        $ext = [IO.Path]::GetExtension($_.Path).ToLowerInvariant()
+        if ($ext -notin @('.exe','.dll','.sys','.ps1','.bat','.cmd','.vbs','.js','.scr','.hta','.jar')) { return }
+        if ($_.Attr -match 'Hidden') { Add-Finding 'HIGH' 'HiddenExecutable' $_.Path $_.Attr }
+        if ($_.Path -match '(?i)^%WINDIR%\\[^\\]+\.(exe|dll|ps1|bat|vbs)$') { Add-Finding 'MED' 'ExecutableInWindowsRoot' $_.Path '' }
+    }
+}
+$heur | Sort-Object @{e={if($_.Severity -eq 'HIGH'){0}else{1}}},Category,Item |
+    Export-Csv (Join-Path $OutDir 'heuristics.csv') -NoTypeInformation -Encoding UTF8
+
+# ===========================================================================
+# PER-CATEGORY REPORT FILES
+# ===========================================================================
+Head "Writing per-category reports"
+
+# --- heuristics (always) ---
+$masterLines.Add("")
+$masterLines.Add("--- HEURISTICS (baseline-independent) ---")
+
+Write-Report 'heur-high' 'HIGH Severity Heuristics' `
+    @($heur | Where-Object Severity -eq 'HIGH') `
+    'no baseline needed' `
+    { param($x) "[$($x.Category)]`n  Item : $($x.Item)`n  Why  : $($x.Why)" }
+
+Write-Report 'heur-med' 'MEDIUM Severity Heuristics' `
+    @($heur | Where-Object Severity -eq 'MED') `
+    'no baseline needed' `
+    { param($x) "[$($x.Category)]`n  Item : $($x.Item)`n  Why  : $($x.Why)" }
+
+if (-not $HeuristicsOnly) {
+
+    # --- files ---
+    $masterLines.Add("")
+    $masterLines.Add("--- FILES ---")
+    $masterLines.Add("  files-added-executables-unsigned.txt  <- READ FIRST if signature data present")
+
+    # Known application roots that generate large volumes of legitimate
+    # non-executable files (images, locale paks, JS bundles, etc.).
+    # Everything NOT in one of these roots is treated as suspicious.
+    $KnownAppNoise = '(?i)\\Steam\\|\\Microsoft\\Edge[\\Core|Update]*\\|\\Google\\Chrome\\|\\Mozilla Firefox\\|\\WindowsApps\\|\\MicrosoftEdge'
+
+    # Partition high-signal non-exe additions:
+    #   suspicious  = anything outside known noisy app directories
+    #   app-noise   = inside Steam / Edge / Chrome etc.
+    $addedNonExe = @($addHi | Where-Object { $_.Type -eq 'F' -and $_.Path -notmatch '\.(exe|dll|sys|ps1|bat|cmd|vbs|js|scr|hta|jar|py)$' })
+    $addedNonExeSuspect = @($addedNonExe | Where-Object { $_.Path -notmatch $KnownAppNoise })
+    $addedNonExeAppNoise = @($addedNonExe | Where-Object { $_.Path -match $KnownAppNoise })
+
+    # Split added executables by signature status.
+    # - Unsigned / unknown / error  → high priority report (planted files are almost never signed)
+    # - Valid Authenticode           → lower priority report (signed by a trusted publisher)
+    # - Scripts (.ps1/.bat etc.)     → always in the unsigned report regardless of Signed column
+    #   because Authenticode is rarely used on scripts and attackers know this.
+    # If the snapshot was not collected with -Hash/-Signature, Signed is blank
+    # and we treat every executable as unsigned (safest default).
+    $addedExeAll = @($addHi | Where-Object {
+        $_.Type -eq 'F' -and $_.Path -match '\.(exe|dll|sys|ps1|bat|cmd|vbs|js|scr|hta|jar|py|ocx|cpl|drv|msi|msc|com)$'
+    })
+    $isScript = { $args[0].Path -match '\.(ps1|psm1|bat|cmd|vbs|vbe|js|jse|wsf|wsh|hta|py)$' }
+    $addedExeUnsigned = @($addedExeAll | Where-Object {
+        (& $isScript $_) -or
+        [string]::IsNullOrEmpty($_.Signed) -or
+        $_.Signed -notin @('Valid')
+    })
+    $addedExeSigned = @($addedExeAll | Where-Object {
+        -not (& $isScript $_) -and $_.Signed -eq 'Valid'
+    })
+
+    Write-Report 'files-added-executables-unsigned' 'Added Executables - Unsigned or Unknown Signature (HIGH PRIORITY)' `
+        $addedExeUnsigned `
+        'read first - unsigned files are the primary indicator of planted code' `
+        { param($x)
+            $sigLine = if ($x.Signed) { $x.Signed } else { '(signature not collected - rerun with -Hash)' }
+            "$($x.Path)`n  Size   : $($x.Size) bytes`n  Created: $($x.Created)`n  Written: $($x.Written)`n  Attr   : $($x.Attr)`n  Signed : $sigLine`n  SHA256 : $(if($x.Sha256){$x.Sha256}else{'(not hashed)'})"
+        }
+
+    Write-Report 'files-added-executables-signed' 'Added Executables - Valid Authenticode Signature (lower priority)' `
+        $addedExeSigned `
+        'signed by trusted publisher - still review if path is unusual' `
+        { param($x)
+            "$($x.Path)`n  Size   : $($x.Size) bytes`n  Written: $($x.Written)`n  SHA256 : $(if($x.Sha256){$x.Sha256}else{'(not hashed)'})"
+        } `
+        -Limit 2000
+
+    # Suspicious non-exe additions - data files outside known app directories
+    Write-Report 'files-added-suspicious-data' 'Added Data Files in System/User Paths (REVIEW)' `
+        $addedNonExeSuspect `
+        'non-exe in %WINDIR%/%PD%/Users - read carefully' `
+        { param($x) "$($x.Path)`n  Size: $($x.Size) bytes  Attr: $($x.Attr)  Written: $($x.Written)" } `
+        -Limit 2000
+
+    # App-noise non-exe additions - Steam/Edge/Chrome image assets etc
+    Write-Report 'files-added-other' 'Added Non-Executable Files (app directories - likely noise)' `
+        $addedNonExeAppNoise `
+        'Steam/Edge/Chrome assets - usually safe' `
+        { param($x) "$($x.Path)`n  Size: $($x.Size) bytes  Attr: $($x.Attr)  Written: $($x.Written)" } `
+        -Limit 2000
+
+    Write-Report 'files-added-dirs' 'Added Directories (high-signal paths)' `
+        @($addHi | Where-Object { $_.Type -eq 'D' }) `
+        'new folder structure' `
+        { param($x) "$($x.Path)`n  Created: $($x.Created)  Attr: $($x.Attr)" }
+
+    Write-Report 'files-hidden' 'Hidden Files and Directories' `
+        @($added | Where-Object { $_.Attr -match 'Hidden' }) `
+        '' `
+        { param($x) "$($x.Path)`n  Size: $($x.Size) bytes  Attr: $($x.Attr)  Written: $($x.Written)" }
+
+    Write-Report 'files-modified-content' 'Modified Files - Content Changed (SIZE or HASH)' `
+        @($chgHi | Where-Object { $_.Delta -match 'HASH|SIZE' }) `
+        'replaced-in-place binaries' `
+        { param($x)
+            "$($x.Path)`n  Delta    : $($x.Delta)`n  Size     : $($x.SizeClean) -> $($x.SizeSus)`n  HashClean: $($x.HashClean)`n  HashSus  : $($x.HashSus)"
+        }
+
+    Write-Report 'files-modified-meta' 'Modified Files - Metadata Only (ATTR or MTIME)' `
+        @($chgHi | Where-Object { $_.Delta -notmatch 'HASH|SIZE' }) `
+        'timestomping / attr changes' `
+        { param($x)
+            "$($x.Path)`n  Delta    : $($x.Delta)`n  AttrClean: $($x.AttrClean)`n  AttrSus  : $($x.AttrSus)`n  Written  : $($x.WrittenClean) -> $($x.WrittenSus)"
+        }
+
+    Write-Report 'files-removed' 'Removed Files (high-signal paths)' `
+        @($removed | Where-Object { -not $_.LowSignal }) `
+        'missing system files' `
+        { param($x) "$($x.Path)  [Type:$($x.Type)  Size:$($x.Size)]" }
+
+    Write-Report 'files-added-lowsignal' 'Added Files - Low Signal (WinSxS / servicing)' `
+        @($added | Where-Object { $_.LowSignal }) `
+        'expected patch noise' `
+        { param($x) "$($x.Path)  [$($x.Size)b]" }
+
+    # --- services & drivers ---
+    $masterLines.Add("")
+    $masterLines.Add("--- SERVICES & DRIVERS ---")
+
+    Write-Report 'services-added' 'New Services' `
+        @($svc | Where-Object Change -eq 'ADDED') `
+        '' `
+        { param($x)
+            $d=$x.Detail|ConvertFrom-Json
+            "$($x.Key)`n  Path     : $($d.PathName)`n  StartMode: $($d.StartMode)`n  Account  : $($d.StartName)`n  Type     : $($d.ServiceType)"
+        }
+
+    Write-Report 'services-modified' 'Modified Services' `
+        @($svc | Where-Object Change -eq 'MODIFIED') `
+        '' `
+        { param($x) "$($x.Key)`n  Changes: $($x.Detail)" }
+
+    Write-Report 'servicedlls' 'New / Changed ServiceDll Values' `
+        @($sdll | Where-Object Change -ne 'REMOVED') `
+        'svchost-hosted payloads' `
+        { param($x) "$($x.Key)  [$($x.Change)]`n  Detail: $($x.Detail)" }
+
+    Write-Report 'drivers-added' 'New Drivers' `
+        @($drv | Where-Object Change -eq 'ADDED') `
+        'kernel-level implants' `
+        { param($x)
+            $d=$x.Detail|ConvertFrom-Json
+            "$($x.Key)`n  Path     : $($d.PathName)`n  StartMode: $($d.StartMode)`n  State    : $($d.State)"
+        }
+
+    # --- persistence ---
+    $masterLines.Add("")
+    $masterLines.Add("--- PERSISTENCE ---")
+
+    Write-Report 'tasks-added' 'New Scheduled Tasks' `
+        @($tsk | Where-Object Change -eq 'ADDED') `
+        '' `
+        { param($x)
+            $d=$x.Detail|ConvertFrom-Json
+            "$($x.Key)`n  Actions : $($d.Actions)`n  RunAs   : $($d.UserId)`n  RunLevel: $($d.RunLevel)`n  Triggers: $($d.Triggers)"
+        }
+
+    Write-Report 'tasks-modified' 'Modified Scheduled Tasks' `
+        @($tsk | Where-Object Change -eq 'MODIFIED') `
+        '' `
+        { param($x) "$($x.Key)`n  Changes: $($x.Detail)" }
+
+    Write-Report 'autoruns' 'New / Changed Autorun Registry Values' `
+        @($aut | Where-Object Change -ne 'REMOVED') `
+        'Run keys, Winlogon, LSA, IFEO ...' `
+        { param($x) "[$($x.Change)]  $($x.Key)`n  Changes: $($x.Detail)" }
+
+    # --- accounts & network ---
+    $masterLines.Add("")
+    $masterLines.Add("--- ACCOUNTS & NETWORK ---")
+
+    Write-Report 'accounts' 'Local Account Changes' `
+        @($usr | Where-Object Change -ne 'REMOVED') `
+        '' `
+        { param($x) "[$($x.Change)] $($x.Key)`n  Detail: $($x.Detail)" }
+
+    Write-Report 'groups' 'Local Group Membership Changes' `
+        @($grp | Where-Object Change -eq 'ADDED') `
+        'new admin members?' `
+        { param($x) "[$($x.Change)] $($x.Key)`n  Detail: $($x.Detail)" }
+
+    Write-Report 'listeners' 'New Listening Ports' `
+        @($lsn | Where-Object Change -eq 'ADDED') `
+        'backdoor ports' `
+        { param($x)
+            $d=$x.Detail|ConvertFrom-Json
+            "$($x.Key)`n  Process: $($d.Process)`n  Path   : $($d.Path)"
+        }
+
+    Write-Report 'shares' 'New SMB Shares' `
+        @($shr | Where-Object Change -eq 'ADDED') `
+        '' `
+        { param($x)
+            $d=$x.Detail|ConvertFrom-Json
+            "$($x.Key)`n  Path       : $($d.Path)`n  Description: $($d.Description)"
+        }
+}
+
+# ===========================================================================
+# MASTER INDEX  (REPORT.txt)
+# ===========================================================================
+$masterLines.Add("")
+$masterLines.Add("-" * 80)
+$masterLines.Add("Completed in $([int]$sw.Elapsed.TotalSeconds)s")
+$masterLines.Add("Raw CSVs   : $OutDir")
+$masterLines.Add("Reports    : $reportsDir")
+$masterLines | Out-File (Join-Path $OutDir 'REPORT.txt') -Encoding UTF8
+
+# ===========================================================================
+# CONSOLE SUMMARY
+# ===========================================================================
+Log-Report ""
+Log-Report "=================================================================="
+Log-Report " SUMMARY"
+Log-Report "=================================================================="
+Log-Report "  $(@($heur|Where-Object Severity -eq 'HIGH').Count) HIGH + $(@($heur|Where-Object Severity -eq 'MED').Count) MED heuristic findings"
+if (-not $HeuristicsOnly) {
+    Log-Report "  Files  : $($addHi.Count) added (high-signal) | $($chgHi.Count) modified (high-signal) | $(@($removed|Where-Object{-not $_.LowSignal}).Count) removed"
+    Log-Report "  Signature filter skipped  : $sigCleared validly-signed files (not in diff)"
+    Log-Report "  Added executables : $($addedExeUnsigned.Count) unsigned/unknown  |  $($addedExeSigned.Count) signed"
+    Log-Report "  Suspicious data files in system paths : $($addedNonExeSuspect.Count)  (see files-added-suspicious-data.txt)"
+    Log-Report "  Services: $(@($svc|Where-Object Change -eq 'ADDED').Count) new | $(@($drv|Where-Object Change -eq 'ADDED').Count) new drivers | $(@($tsk|Where-Object Change -eq 'ADDED').Count) new tasks"
+    Log-Report "  Autoruns: $(@($aut|Where-Object Change -ne 'REMOVED').Count) changes | Listeners: $(@($lsn|Where-Object Change -eq 'ADDED').Count) new | Groups: $(@($grp|Where-Object Change -eq 'ADDED').Count) new members"
+}
+Log-Report ""
+Say "Master index : $(Join-Path $OutDir 'REPORT.txt')"  'Green'
+Say "Per-category : $reportsDir\*.txt"                   'Green'
+Say "Raw CSVs     : $OutDir\*.csv"                       'Green'

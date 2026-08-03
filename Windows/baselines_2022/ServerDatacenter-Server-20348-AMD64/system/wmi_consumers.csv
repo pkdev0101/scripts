@@ -1,0 +1,21 @@
+﻿"Name","Detail"
+"SCM Event Log Consumer","
+
+CreatorSID               : {1, 2, 0, 0...}
+MachineName              : 
+MaximumQueueSize         : 
+Category                 : 0
+EventID                  : 0
+EventType                : 1
+InsertionStringTemplates : {}
+Name                     : SCM Event Log Consumer
+NameOfRawDataProperty    : 
+NameOfUserSIDProperty    : sid
+NumberOfInsertionStrings : 0
+SourceName               : Service Control Manager
+UNCServerName            : 
+PSComputerName           : 
+
+
+
+"
