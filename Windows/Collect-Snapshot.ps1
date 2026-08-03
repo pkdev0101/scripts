@@ -40,12 +40,14 @@ param(
     [switch]   $SkipAds,                # skip the alternate data stream check
     [switch]   $SkipSystem,             # filesystem only
     [switch]   $SystemOnly,             # services/tasks/registry/accounts only
-    [int]      $ProgressMs   = 500      # progress refresh interval in ms
+    [int]      $ProgressMs   = 500,     # progress refresh interval in ms
+    [int]      $RecentDays   = 365      # only collect files created or modified within this many days; 0 = all
 )
 
 $ErrorActionPreference = 'Continue'
 $ProgressPreference    = 'Continue'
 $sw = [Diagnostics.Stopwatch]::StartNew()
+$recentCutoffUtc = if ($RecentDays -gt 0) { (Get-Date).ToUniversalTime().AddDays(-[Math]::Abs($RecentDays)) } else { $null }
 
 # Signature check is included whenever hashing is on - both read the file
 # once and the data is needed together on the compare side.
@@ -101,6 +103,7 @@ function End-Activity([string]$a) { Write-Progress -Activity $a -Completed }
 
 Log "Output: $OutDir"
 Log "PowerShell $($PSVersionTable.PSVersion) | 64-bit: $([Environment]::Is64BitProcess)"
+if ($recentCutoffUtc) { Log "File collection cutoff: created or modified since $($recentCutoffUtc.ToString('o')) UTC" }
 $elev = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
          [Security.Principal.WindowsBuiltInRole]::Administrator)
 Log "Elevated: $elev" $(if ($elev) { 'Green' } else { 'Yellow' })
@@ -164,6 +167,13 @@ function Should-SkipDir([string]$full) {
     return $false
 }
 
+function Test-RecentFileInfo([IO.FileInfo]$file) {
+    if (-not $recentCutoffUtc) { return $true }
+    if ($file.CreationTimeUtc -ge $recentCutoffUtc) { return $true }
+    if ($file.LastWriteTimeUtc -ge $recentCutoffUtc) { return $true }
+    return $false
+}
+
 # ---------------------------------------------------------------------------
 # PHASE 1: filesystem walk (streams to disk)
 # ---------------------------------------------------------------------------
@@ -220,6 +230,7 @@ if (-not $SystemOnly) {
             foreach ($f in $di.EnumerateFiles()) {
                 $ext = $f.Extension.ToLowerInvariant()
                 if ($ExcludeExt -contains $ext) { continue }
+                if (-not (Test-RecentFileInfo $f)) { continue }
                 $np = Normalize-Path $f.FullName
                 $sha  = ''
                 $signed = ''
@@ -458,6 +469,7 @@ try {
         EditionID=$edition; InstallType=$instType; Arch=$env:PROCESSOR_ARCHITECTURE
         Build=$os.BuildNumber; UBR=$cv.UBR; BaselineKey=$baselineKey
         InstallDate=$os.InstallDate; Roots=($Roots -join ';')
+        RecentDays=$RecentDays; RecentCutoffUtc=$(if($recentCutoffUtc){$recentCutoffUtc.ToString('o')}else{'ALL'})
         Hashed=[bool]$Hash; Signed=[bool]$Signature; Entries=$entryCount
     } | Export-Csv (Join-Path $OutDir 'manifest.csv') -NoTypeInformation -Encoding UTF8
     Log "BaselineKey: $baselineKey (UBR $($cv.UBR))" 'Green'

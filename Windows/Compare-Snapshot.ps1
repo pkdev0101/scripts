@@ -52,7 +52,8 @@ param(
     [string]$OutDir,
     [switch]$Hash,              # passthrough to the collector
     [switch]$HeuristicsOnly,
-    [switch]$Force              # proceed on edition/install-type mismatch
+    [switch]$Force,             # proceed on edition/install-type mismatch
+    [int]$RecentDays = 365      # only compare files created or modified within this many days
 )
 
 $ErrorActionPreference = 'Stop'
@@ -130,7 +131,7 @@ if ($Collect) {
     $collector = Join-Path $scriptDir 'Collect-Snapshot.ps1'
     if (-not (Test-Path $collector)) { throw "Collect-Snapshot.ps1 not found in $scriptDir" }
     $Suspect = Join-Path $OutDir 'snapshot'
-    & $collector -OutDir $Suspect -Label 'suspect' -Hash:$Hash
+    & $collector -OutDir $Suspect -Label 'suspect' -Hash:$Hash -RecentDays $RecentDays
     if (-not (Test-Path (Join-Path $Suspect 'manifest.csv'))) { throw "Collection failed - no manifest produced." }
 }
 if (-not $Suspect) { throw "Specify -Suspect <folder> or use -Collect." }
@@ -412,16 +413,42 @@ function Is-PatchNoise([string]$path, [string]$hashSus) {
 # ===========================================================================
 # DIFF - produces raw CSVs and in-memory arrays used by the reports below
 # ===========================================================================
-$addHi=@(); $chgHi=@()
+$addHi=New-Object System.Collections.Generic.List[object]
+$chgHi=New-Object System.Collections.Generic.List[object]
 $svc=@(); $sdll=@(); $tsk=@(); $aut=@(); $usr=@(); $grp=@(); $lsn=@(); $shr=@(); $drv=@()
+$recentCutoff = (Get-Date).ToUniversalTime().AddDays(-[Math]::Abs($RecentDays)).ToString('o')
+
+function Test-RecentFileRow($row) {
+    if ($RecentDays -le 0) { return $true }
+    if ($row.Created -and $row.Created -ge $recentCutoff) { return $true }
+    if ($row.Written -and $row.Written -ge $recentCutoff) { return $true }
+    return $false
+}
+
+function Load-FileInventory([string]$path) {
+    $map = @{}
+    foreach ($r in (Import-Csv $path)) {
+        if (Test-RecentFileRow $r) { $map[$r.Path] = $r }
+    }
+    return $map
+}
+
+function Get-DiffKey($row, [string[]]$Key) {
+    if ($Key.Count -eq 1) { return [string]$row.PSObject.Properties[$Key[0]].Value }
+    $parts = New-Object string[] $Key.Count
+    for ($i = 0; $i -lt $Key.Count; $i++) {
+        $parts[$i] = [string]$row.PSObject.Properties[$Key[$i]].Value
+    }
+    return ($parts -join '|')
+}
 
 function Diff-Csv {
     param([string]$File, [string[]]$Key, [string]$OutName)
     $pc = Join-Path (Join-Path $baselineDir 'system') $File
     $ps = Join-Path (Join-Path $Suspect     'system') $File
     if (-not (Test-Path $pc) -or -not (Test-Path $ps)) { return @() }
-    $A=@{}; Import-Csv $pc | ForEach-Object { $r=$_; $A[(($Key|ForEach-Object{$r.$_})-join'|')]=$r }
-    $B=@{}; Import-Csv $ps | ForEach-Object { $r=$_; $B[(($Key|ForEach-Object{$r.$_})-join'|')]=$r }
+    $A=@{}; foreach ($r in (Import-Csv $pc)) { $A[(Get-DiffKey $r $Key)]=$r }
+    $B=@{}; foreach ($r in (Import-Csv $ps)) { $B[(Get-DiffKey $r $Key)]=$r }
     $out = New-Object System.Collections.Generic.List[object]
     foreach ($k in $B.Keys) {
         if (-not $A.ContainsKey($k)) {
@@ -441,16 +468,23 @@ function Diff-Csv {
 $added=New-Object System.Collections.Generic.List[object]
 $removed=New-Object System.Collections.Generic.List[object]
 $changed=New-Object System.Collections.Generic.List[object]
+$suspectFileRows = $null
 
 if (-not $HeuristicsOnly) {
     Head "Diffing against baseline"
     Say "  Loading inventories..."
-    $cf=@{}; Import-Csv (Join-Path $baselineDir 'files.csv') | ForEach-Object { $cf[$_.Path]=$_ }
-    $sf=@{}; Import-Csv (Join-Path $Suspect     'files.csv') | ForEach-Object { $sf[$_.Path]=$_ }
+    if ($RecentDays -gt 0) {
+        Say "  File diff limited to rows created or modified since $recentCutoff UTC"
+    }
+    $cf = Load-FileInventory (Join-Path $baselineDir 'files.csv')
+    $sf = Load-FileInventory (Join-Path $Suspect     'files.csv')
+    $suspectFileRows = $sf.Values
 
     # Check whether both snapshots include signature data.
     # If either side has no Signed column at all we cannot use it for filtering.
-    $hasSigData = ($sf.Values | Select-Object -First 1).PSObject.Properties.Name -contains 'Signed'
+    $sampleSuspectRow = $null
+    foreach ($r in $sf.Values) { $sampleSuspectRow = $r; break }
+    $hasSigData = ($sampleSuspectRow -and ($sampleSuspectRow.PSObject.Properties.Name -contains 'Signed'))
     if ($hasSigData) {
         Say "  Signature data present - skipping validly-signed files from diff" 'Green'
     } else {
@@ -473,33 +507,23 @@ if (-not $HeuristicsOnly) {
     $patchCleared = 0
     $sigCleared   = 0   # files skipped because suspect side has a valid signature
 
-    # --- additions ---
+    # --- additions and modifications ---
     foreach ($p in $sf.Keys) {
-        if ($cf.ContainsKey($p)) { continue }
         $r = $sf[$p]
-        if (Is-SignedClear $p $r.Signed) { $sigCleared++; continue }
-        $isLow = [bool]($p -match $LowSignal) -or (Is-PatchNoise $p '')
-        if ($isLow) { $patchCleared++ }
-        $added.Add([pscustomobject]@{
-            Path=$p; Type=$r.Type; Size=$r.Size; Created=$r.Created; Written=$r.Written
-            Attr=$r.Attr; Sha256=$r.Sha256; Signed=$r.Signed; LowSignal=$isLow
-        })
-    }
+        if (-not $cf.ContainsKey($p)) {
+            if (Is-SignedClear $p $r.Signed) { $sigCleared++; continue }
+            $isLow = [bool]($p -match $LowSignal) -or (Is-PatchNoise $p '')
+            if ($isLow) { $patchCleared++ }
+            $row = [pscustomobject]@{
+                Path=$p; Type=$r.Type; Size=$r.Size; Created=$r.Created; Written=$r.Written
+                Attr=$r.Attr; Sha256=$r.Sha256; Signed=$r.Signed; LowSignal=$isLow
+            }
+            $added.Add($row)
+            if (-not $isLow) { $addHi.Add($row) }
+            continue
+        }
 
-    # --- removals ---
-    foreach ($p in $cf.Keys) {
-        if ($sf.ContainsKey($p)) { continue }
-        $r = $cf[$p]
-        # Keep removals even if the baseline copy was signed - a signed file being
-        # deleted can indicate defence evasion (e.g. SgrmLpac.exe being removed)
-        $isLow = [bool]($p -match $LowSignal)
-        $removed.Add([pscustomobject]@{Path=$p;Type=$r.Type;Size=$r.Size;LowSignal=$isLow})
-    }
-
-    # --- modifications ---
-    foreach ($p in $sf.Keys) {
-        if (-not $cf.ContainsKey($p)) { continue }
-        $a=$cf[$p]; $b=$sf[$p]; $d=@()
+        $a=$cf[$p]; $b=$r; $d=@()
         # For changed files: skip only if the SUSPECT side is validly signed.
         # If an attacker replaced a file, the replacement won't have a valid sig.
         # If the baseline was signed and the suspect is also still signed (patched
@@ -512,7 +536,7 @@ if (-not $HeuristicsOnly) {
         if ($d.Count) {
             $isLow = Is-PatchNoise $p $b.Sha256
             if ($isLow) { $patchCleared++ }
-            $changed.Add([pscustomobject]@{
+            $row = [pscustomobject]@{
                 Path=$p; Delta=($d-join',')
                 SizeClean=$a.Size; SizeSus=$b.Size
                 WrittenClean=$a.Written; WrittenSus=$b.Written
@@ -520,8 +544,20 @@ if (-not $HeuristicsOnly) {
                 HashClean=$a.Sha256; HashSus=$b.Sha256
                 SignedClean=$a.Signed; SignedSus=$b.Signed
                 LowSignal=$isLow
-            })
+            }
+            $changed.Add($row)
+            if (-not $isLow) { $chgHi.Add($row) }
         }
+    }
+
+    # --- removals ---
+    foreach ($p in $cf.Keys) {
+        if ($sf.ContainsKey($p)) { continue }
+        $r = $cf[$p]
+        # Keep removals even if the baseline copy was signed - a signed file being
+        # deleted can indicate defence evasion (e.g. SgrmLpac.exe being removed)
+        $isLow = [bool]($p -match $LowSignal)
+        $removed.Add([pscustomobject]@{Path=$p;Type=$r.Type;Size=$r.Size;LowSignal=$isLow})
     }
 
     Say ("  Signature filter skipped : {0:n0} validly-signed files" -f $sigCleared) $(if($sigCleared -gt 0){'Green'}else{'Gray'})
@@ -532,9 +568,6 @@ if (-not $HeuristicsOnly) {
     $added   | Sort-Object LowSignal,Path | Export-Csv (Join-Path $OutDir 'files_added.csv')   -NoTypeInformation -Encoding UTF8
     $removed | Sort-Object LowSignal,Path | Export-Csv (Join-Path $OutDir 'files_removed.csv') -NoTypeInformation -Encoding UTF8
     $changed | Sort-Object LowSignal,Path | Export-Csv (Join-Path $OutDir 'files_changed.csv') -NoTypeInformation -Encoding UTF8
-
-    $addHi = @($added   | Where-Object { -not $_.LowSignal })
-    $chgHi = @($changed | Where-Object { -not $_.LowSignal })
 
     $svc  = Diff-Csv 'services.csv'     @('Name')                     'services_diff.csv'
     $sdll = Diff-Csv 'servicedlls.csv'  @('Service')                  'servicedlls_diff.csv'
@@ -586,11 +619,13 @@ if (Test-Path (Join-Path $sysPath 'groupmembers.csv')) {
         Where-Object { $_.Group -match '(?i)^Administrators$' -and $_.Member -notmatch '(?i)Administrator$|Domain Admins' } |
         ForEach-Object { Add-Finding 'MED' 'LocalAdminMember' $_.Member $_.Group }
 }
-if (Test-Path (Join-Path $Suspect 'files.csv')) {
-    Import-Csv (Join-Path $Suspect 'files.csv') | ForEach-Object {
-        if ($_.Type -ne 'F') { return }
+if ($suspectFileRows -or (Test-Path (Join-Path $Suspect 'files.csv'))) {
+    $fileHeuristicRows = if ($suspectFileRows) { $suspectFileRows } else { @(Import-Csv (Join-Path $Suspect 'files.csv') | Where-Object { Test-RecentFileRow $_ }) }
+    foreach ($fileRow in $fileHeuristicRows) {
+        $_ = $fileRow
+        if ($_.Type -ne 'F') { continue }
         $ext = [IO.Path]::GetExtension($_.Path).ToLowerInvariant()
-        if ($ext -notin @('.exe','.dll','.sys','.ps1','.bat','.cmd','.vbs','.js','.scr','.hta','.jar')) { return }
+        if ($ext -notin @('.exe','.dll','.sys','.ps1','.bat','.cmd','.vbs','.js','.scr','.hta','.jar')) { continue }
         if ($_.Attr -match 'Hidden') { Add-Finding 'HIGH' 'HiddenExecutable' $_.Path $_.Attr }
         if ($_.Path -match '(?i)^%WINDIR%\\[^\\]+\.(exe|dll|ps1|bat|vbs)$') { Add-Finding 'MED' 'ExecutableInWindowsRoot' $_.Path '' }
     }
