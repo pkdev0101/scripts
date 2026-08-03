@@ -49,6 +49,7 @@ Set-MpPreference -BruteForceProtectionMaxBlockTime 1440
 Set-MpPreference -BruteForceProtectionSkipLearningPeriod $True
 Set-MpPreference -ControlledFolderAccessAllowedApplications $false
 Set-MpPreference -ControlledFolderAccessProtectedFolders $false
+Set-MpPreference -EnableControlledFolderAccess Enabled
 Set-MpPreference -CheckForSignaturesBeforeRunningScan $true
 Set-MpPreference -DisableAutoExclusions $true
 Set-MpPreference -DisableArchiveScanning $false
