@@ -153,6 +153,54 @@ awk \
     }
 ' "$SSHD_CONFIG" > "$temporary_base"
 
+# Ask whether configured SSH login banners should be removed.
+# If selected, remove both the Banner directives and the files they reference.
+while true; do
+    read -r -p "Remove configured SSH banner directives and their banner files? [y/N]: " remove_ssh_banner
+
+    case "$remove_ssh_banner" in
+        [Yy]|[Yy][Ee][Ss])
+            mapfile -t ssh_banner_files < <(
+                awk '
+                    /^[[:space:]]*#/ {
+                        next
+                    }
+
+                    tolower($1) == "banner" && tolower($2) != "none" {
+                        print $2
+                    }
+                ' "$temporary_base" |
+                    sort -u
+            )
+
+            sed -Ei                 '/^[[:space:]]*Banner[[:space:]]+[^#[:space:]]+[[:space:]]*($|#)/Id'                 "$temporary_base"
+
+            for ssh_banner_file in "${ssh_banner_files[@]}"; do
+                if [[ "$ssh_banner_file" == /* && -f "$ssh_banner_file" ]]; then
+                    rm -f -- "$ssh_banner_file"
+                    echo "Removed SSH banner file: $ssh_banner_file"
+                elif [[ "$ssh_banner_file" == /* ]]; then
+                    echo "SSH banner file was already absent: $ssh_banner_file"
+                else
+                    echo "WARNING: Refusing to remove non-absolute banner path: $ssh_banner_file"
+                fi
+            done
+
+            echo "Removed configured SSH Banner directives."
+            break
+            ;;
+
+        [Nn]|[Nn][Oo]|"")
+            echo "Leaving configured SSH Banner directives and files unchanged."
+            break
+            ;;
+
+        *)
+            echo "Please answer y or n."
+            ;;
+    esac
+done
+
 # Remove existing global Port directives.
 # Port can be listed more than once, which could make SSH listen on
 # multiple ports.
