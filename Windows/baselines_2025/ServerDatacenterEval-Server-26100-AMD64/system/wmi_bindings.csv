@@ -1,0 +1,15 @@
+﻿"Binding"
+"
+
+Consumer                : NTEventLogEventConsumer (Name = ""SCM Event Log Consumer"")
+CreatorSID              : {1, 2, 0, 0...}
+DeliverSynchronously    : False
+DeliveryQoS             : 
+Filter                  : __EventFilter (Name = ""SCM Event Log Filter"")
+MaintainSecurityContext : False
+SlowDownProviders       : False
+PSComputerName          : 
+
+
+
+"

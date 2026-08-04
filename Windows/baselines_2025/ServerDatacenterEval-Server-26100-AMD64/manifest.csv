@@ -1,0 +1,2 @@
+﻿"Label","Computer","Collected","OS","ProductName","EditionID","InstallType","Arch","Build","UBR","BaselineKey","InstallDate","Roots","Hashed","Signed","Entries"
+"clean","WIN-32MGI81N6F3","2026-08-02T22:16:00.9739084-07:00","Microsoft Windows Server 2025 Datacenter Evaluation","Windows Server 2025 Datacenter Evaluation","ServerDatacenterEval","Server","AMD64","26100","1742","ServerDatacenterEval-Server-26100-AMD64","8/2/2026 7:14:26 PM","C:\WINDOWS;C:\Program Files;C:\Program Files (x86);C:\ProgramData","True","True","142747"
