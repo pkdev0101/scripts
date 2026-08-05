@@ -335,6 +335,76 @@ done
 
 echo
 echo "======================"
+echo "Auditing /etc/sudoers and /etc/sudoers.d for backdoor-style rules"
+SUDOERS_FILES=(/etc/sudoers)
+if [ -d /etc/sudoers.d ]; then
+    while IFS= read -r -d '' f; do
+        SUDOERS_FILES+=("$f")
+    done < <(find /etc/sudoers.d -maxdepth 1 -type f -print0 2>/dev/null)
+fi
+
+echo "--- Passwordless sudo (NOPASSWD) rules ---"
+echo "(lets that user run commands as root with no password at all - the single"
+echo " most common sudo backdoor pattern; review every hit below)"
+SUDOERS_NOPASSWD=$(grep -HnE '^[[:space:]]*[^#[:space:]].*NOPASSWD' "${SUDOERS_FILES[@]}" 2>/dev/null)
+if [ -n "$SUDOERS_NOPASSWD" ]; then
+    printf '%s\n' "$SUDOERS_NOPASSWD" | while IFS= read -r line; do
+        [ -z "$line" ] && continue
+        echo "${RED}CRITICAL: $line${RESET}"
+    done
+else
+    echo "No NOPASSWD rules found."
+fi
+
+echo
+echo "--- sudoers rules preserving dangerous environment variables ---"
+echo "(env_keep'ing LD_PRELOAD/LD_LIBRARY_PATH/BASH_ENV/etc., or disabling env_reset,"
+echo " lets a low-priv user hijack a root command through the environment)"
+SUDOERS_DANGEROUS_ENV=$(grep -HnE \
+    '^[[:space:]]*[^#[:space:]]*Defaults.*(!env_reset|env_keep[^#]*(LD_PRELOAD|LD_LIBRARY_PATH|BASH_ENV|[^_]ENV|PERL5|PYTHONPATH))' \
+    "${SUDOERS_FILES[@]}" 2>/dev/null)
+if [ -n "$SUDOERS_DANGEROUS_ENV" ]; then
+    printf '%s\n' "$SUDOERS_DANGEROUS_ENV" | while IFS= read -r line; do
+        [ -z "$line" ] && continue
+        echo "${RED}CRITICAL: $line${RESET}"
+    done
+else
+    echo "No dangerous env_keep/env_reset overrides found."
+fi
+
+echo
+echo "--- /etc/sudoers.d files with unsafe ownership or permissions ---"
+echo "(sudoers.d is included automatically - a non-root-owned or group/other-writable"
+echo " file there is an unreviewed, self-service path to root)"
+SUDOERS_BAD_OWNER=$(
+    if [ -d /etc/sudoers.d ]; then
+        find /etc/sudoers.d -maxdepth 1 -type f -print0 2>/dev/null | while IFS= read -r -d '' f; do
+            owner=$(stat -c '%U' "$f" 2>/dev/null)
+            perm=$(stat -c '%a' "$f" 2>/dev/null)
+            info=$(stat -c '%U:%G %a' "$f" 2>/dev/null)
+            if [ "$owner" != "root" ] || [ $(( 8#$perm & 8#022 )) -ne 0 ]; then
+                echo "$f: $info"
+            fi
+        done
+    fi
+)
+if [ -n "$SUDOERS_BAD_OWNER" ]; then
+    printf '%s\n' "$SUDOERS_BAD_OWNER" | while IFS= read -r line; do
+        [ -z "$line" ] && continue
+        echo "${RED}CRITICAL: $line${RESET}"
+    done
+else
+    echo "All /etc/sudoers.d files are root-owned and not group/other-writable."
+fi
+
+if command -v visudo >/dev/null 2>&1; then
+    echo
+    echo "--- visudo syntax check ---"
+    visudo -cf /etc/sudoers || true
+fi
+
+echo
+echo "======================"
 echo "Checking membership in root-equivalent groups (root, shadow, disk, docker, lxd)"
 echo "(docker/lxd/disk membership is effectively root - it allows mounting the host"
 echo " filesystem or raw disk access from an unprivileged-looking account)"
@@ -377,7 +447,8 @@ grpck -r 2>&1 | sed 's/^/  /'
 CRIT_TOTAL=$(( \
     $(count_lines "$UID0_FOUND") + $(count_lines "$DUP_UIDS") + $(count_lines "$DUP_NAMES") + \
     $(count_lines "$EMPTY_PASS") + $(count_lines "$DANGLING_GID") + $(count_lines "$SUSPICIOUS_SHELLS") + \
-    $(count_lines "$GROUP_PASSWORDS") + $(count_lines "$TRUST_FILES") + $(count_lines "$ROOT_EQUIV_HITS") \
+    $(count_lines "$GROUP_PASSWORDS") + $(count_lines "$TRUST_FILES") + $(count_lines "$ROOT_EQUIV_HITS") + \
+    $(count_lines "$SUDOERS_NOPASSWD") + $(count_lines "$SUDOERS_DANGEROUS_ENV") + $(count_lines "$SUDOERS_BAD_OWNER") \
 ))
 WARN_TOTAL=$(( \
     $(count_lines "$DUP_GIDS") + $(count_lines "$BAD_SYS_SHELLS") + $(count_lines "$BAD_SHELLS") + \
