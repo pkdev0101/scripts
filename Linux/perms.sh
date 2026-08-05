@@ -110,8 +110,8 @@ secure_path /etc/passwd root:root 644
 echo "Changing /etc/group permissions to 644"
 secure_path /etc/group root:root 644
 
-echo "Changing /etc/shadow permissions to 0000"
-secure_path /etc/shadow root:shadow 0000
+echo "Changing /etc/shadow permissions to 640"
+secure_path /etc/shadow root:shadow 640
 
 echo "Changing /etc/gshadow permissions to 640"
 secure_path /etc/gshadow root:shadow 640
@@ -184,9 +184,6 @@ if [[ -d /var/log/audit ]]; then
         secure_path "$f" root:root 600
     done < <(find /var/log/audit -maxdepth 1 -type f -print0 2>/dev/null)
 fi
-
-echo "Securing gedit"
-secure_path /usr/bin/gedit root:root 755
 
 echo "Securing cron configuration"
 # /etc/cron.d is a directory. It needs execute permission, so use 700
