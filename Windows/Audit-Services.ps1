@@ -264,23 +264,27 @@ function Add-Finding {
 # Gather current state: Get-Service for Status/StartType, Win32_Service for
 # the launch command (binary path + arguments) - the "commands" ask.
 # ===========================================================================
-Write-Host "=== Current Service State ===" -ForegroundColor Cyan
+Write-Host "=== Current Service State (sorted by StartType) ===" -ForegroundColor Cyan
 $cimServices = Get-CimInstance -ClassName Win32_Service -ErrorAction SilentlyContinue
 $cimByName = @{}
 foreach ($c in $cimServices) { $cimByName[$c.Name] = $c }
 
-$allServices = Get-Service | Sort-Object DisplayName
+$allServices = Get-Service
 $report = foreach ($svc in $allServices) {
     $cim = $cimByName[$svc.Name]
     [PSCustomObject]@{
         DisplayName = $svc.DisplayName
         Name        = $svc.Name
-        Status      = $svc.Status
         StartType   = $svc.StartType
+        Status      = $svc.Status
         Command     = if ($cim) { $cim.PathName } else { "" }
     }
 }
-$report | Format-Table DisplayName, Name, Status, StartType, Command -AutoSize -Wrap
+# Sort everything by StartType (secondary: DisplayName, so each StartType group
+# is still alphabetical). Applied once here so the console table, the CCSClient
+# section, the comparison loop, and the exported CSV all share the same order.
+$report = $report | Sort-Object StartType, DisplayName
+$report | Format-Table DisplayName, Name, StartType, Status, Command -AutoSize -Wrap
 
 # ===========================================================================
 # CCSClient - report only, no verdict, never flagged
@@ -288,7 +292,7 @@ $report | Format-Table DisplayName, Name, Status, StartType, Command -AutoSize -
 Write-Host "`n=== Scoring Engine Service (excluded from audit judgments) ===" -ForegroundColor Magenta
 $scoringSvc = $report | Where-Object { $_.Name -in $excludedFromAudit -or $_.DisplayName -in $excludedFromAudit }
 if ($scoringSvc) {
-    $scoringSvc | Format-Table DisplayName, Name, Status, StartType, Command -AutoSize -Wrap
+    $scoringSvc | Format-Table DisplayName, Name, StartType, Status, Command -AutoSize -Wrap
     Write-Host "CCSClient is intentionally excluded from all comparisons/findings below - do not act on its state from this report." -ForegroundColor Magenta
 }
 else {
