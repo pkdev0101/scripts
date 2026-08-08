@@ -187,9 +187,20 @@ $asrRules = [ordered]@{
     "c1db55ab-c21a-4637-bb3f-a12568109d35" = "Use advanced protection against ransomware"
 }
 
+# Deployed in AuditMode, not Enabled: several of these rules (Office child-process/child-content/
+# code-injection blocks, PSExec/WMI process-creation block, executable-prevalence block,
+# untrusted-USB-process block) are known to false-positive on legitimate macros, admin tooling,
+# and in-house executables. Audit mode logs what *would* have been blocked (Event Viewer:
+# Microsoft-Windows-Windows Defender/Operational, Event ID 1122) without breaking anything, so you
+# can review hits and flip confirmed-safe rules to Enabled below once the host has burned in.
 foreach ($guid in $asrRules.Keys) {
-    Add-MpPreference -AttackSurfaceReductionRules_Ids $guid -AttackSurfaceReductionRules_Actions Enabled -ErrorAction SilentlyContinue
+    Add-MpPreference -AttackSurfaceReductionRules_Ids $guid -AttackSurfaceReductionRules_Actions AuditMode -ErrorAction SilentlyContinue
 }
+
+# Once you've reviewed audit-mode hits (Event ID 1121 for actual blocks-would-have-happened, 1122
+# for audit-only detections) and confirmed no false positives for this host's workload, flip
+# specific rules to enforced like this:
+#   Add-MpPreference -AttackSurfaceReductionRules_Ids "<guid>" -AttackSurfaceReductionRules_Actions Enabled
 
 # Defender preferences with no reliable registry/GPO backing - these only take effect through the
 # Set-MpPreference cmdlet. Reinforces DisableRealtimeMonitoring=0 (already set via policy registry
