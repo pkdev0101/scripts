@@ -574,6 +574,225 @@ remove_user_from_group() {
 }
 
 # ------------------------------------------------------------
+# Complete unauthorized-user deletion
+# ------------------------------------------------------------
+
+remove_user_completely() {
+    local user="$1"
+    local home primary_group gid
+    local -a supplementary_groups=()
+    local -a lingering_groups=()
+
+    if ! local_user_exists "$user"; then
+        echo "User $user no longer exists."
+        return 0
+    fi
+
+    # Never delete root, the detected main user, or anything explicitly
+    # authorized by Users.txt/Admins.txt.
+    if [[ "$user" == "root" ]]; then
+        echo "ERROR: Refusing to delete root."
+        return 1
+    fi
+
+    if [[ "$user" == "$MAIN_USER" ]]; then
+        echo "ERROR: Refusing to delete detected main user: $MAIN_USER"
+        return 1
+    fi
+
+    if [[ -n "${ALL_AUTHORIZED_SET[$user]+x}" ]]; then
+        echo "ERROR: Refusing to delete authorized user: $user"
+        return 1
+    fi
+
+    home="$(get_user_home "$user")"
+    primary_group="$(id -gn "$user" 2>/dev/null || true)"
+
+    echo
+    echo "Deleting unauthorized user completely: $user"
+    echo "  Home:          ${home:-unknown}"
+    echo "  Primary group: ${primary_group:-unknown}"
+
+    # Save evidence before modifying the account databases.
+    {
+        echo "===== PASSWD ====="
+        getent passwd "$user" || true
+
+        echo
+        echo "===== SHADOW ====="
+        getent shadow "$user" || true
+
+        echo
+        echo "===== ID ====="
+        id "$user" || true
+
+        echo
+        echo "===== GROUP MEMBERSHIPS ====="
+        id -nG "$user" || true
+
+        echo
+        echo "===== HOME ====="
+        if [[ -n "$home" ]]; then
+            ls -ld -- "$home" 2>/dev/null || true
+        fi
+
+        echo
+        echo "===== CRONTAB ====="
+        crontab -l -u "$user" 2>/dev/null || true
+    } > "$BACKUP_DIR/deleted-user-${user}.txt"
+
+    # Collect supplementary memberships before deleting the account.
+    mapfile -t supplementary_groups < <(
+        id -nG "$user" 2>/dev/null |
+        tr ' ' '\n' |
+        sed '/^$/d' |
+        grep -Fxv -- "$primary_group" || true
+    )
+
+    # Remove supplementary memberships explicitly. userdel normally does this,
+    # but doing it first makes the operation and logging deterministic.
+    for group in "${supplementary_groups[@]}"; do
+        group_exists "$group" || continue
+
+        if get_local_group_members "$group" | grep -Fxq -- "$user"; then
+            if gpasswd -d "$user" "$group" >/dev/null 2>&1; then
+                echo "Removed $user from supplementary group: $group"
+            else
+                echo "WARNING: Could not remove $user from supplementary group: $group"
+            fi
+        fi
+    done
+
+    # Delete the account record and its configured home/mail spool.
+    #
+    # userdel updates the local account databases rather than editing
+    # /etc/passwd, /etc/shadow, /etc/group, or /etc/gshadow by hand.
+    if ! userdel -r -- "$user"; then
+        echo "ERROR: userdel -r failed for $user"
+        return 1
+    fi
+
+    echo "Deleted account record for $user"
+
+    # Verify /etc/passwd and /etc/shadow no longer contain the account.
+    if awk -F: -v u="$user" '$1 == u {found=1} END {exit !found}' /etc/passwd; then
+        echo "ERROR: $user still exists in /etc/passwd"
+        return 1
+    else
+        echo "PASS: $user removed from /etc/passwd"
+    fi
+
+    if awk -F: -v u="$user" '$1 == u {found=1} END {exit !found}' /etc/shadow; then
+        echo "ERROR: $user still exists in /etc/shadow"
+        return 1
+    else
+        echo "PASS: $user removed from /etc/shadow"
+    fi
+
+    # Find any supplementary-membership references that somehow remain.
+    mapfile -t lingering_groups < <(
+        awk -F: -v u="$user" '
+            {
+                n=split($4,a,",")
+                for (i=1; i<=n; i++) {
+                    if (a[i] == u) {
+                        print $1
+                        break
+                    }
+                }
+            }
+        ' /etc/group
+    )
+
+    for group in "${lingering_groups[@]}"; do
+        if gpasswd -d "$user" "$group" >/dev/null 2>&1; then
+            echo "Removed lingering $user membership from group: $group"
+        else
+            echo "WARNING: Could not remove lingering $user membership from group: $group"
+        fi
+    done
+
+    # Remove a same-name private group only if it is now unused.
+    #
+    # Do not delete an arbitrary primary group such as crew/users/sudo merely
+    # because the deleted account happened to use it.
+    if group_exists "$user"; then
+        gid="$(getent group "$user" | awk -F: '{print $3}')"
+
+        if awk -F: -v gid="$gid" '$4 == gid {found=1} END {exit !found}' /etc/passwd; then
+            echo "Keeping group '$user': another account still uses GID $gid as its primary group."
+        elif [[ -n "$(get_local_group_members "$user")" ]]; then
+            echo "Keeping group '$user': it still has supplementary members."
+        else
+            if groupdel -- "$user"; then
+                echo "Deleted unused private group: $user"
+            else
+                echo "WARNING: Could not delete unused private group: $user"
+            fi
+        fi
+    fi
+
+    # userdel -r should remove the configured home. If it did not, only clean
+    # it manually when it resolves to a safe location directly below /home.
+    if [[ -n "$home" ]]; then
+        if [[ -e "$home" || -L "$home" ]]; then
+            echo "WARNING: Home path still exists after userdel: $home"
+
+            if [[ "$home" == /home/* &&
+                  "$home" != "/home" &&
+                  "$home" != "/root" &&
+                  "$home" != "/" ]]; then
+
+                if [[ -L "$home" ]]; then
+                    rm -f -- "$home"
+                else
+                    rm -rf --one-file-system -- "$home"
+                fi
+
+                echo "Removed remaining home path: $home"
+            else
+                echo "WARNING: Refusing recursive cleanup outside safe /home/<user> paths."
+            fi
+        fi
+
+        if [[ ! -e "$home" && ! -L "$home" ]]; then
+            echo "PASS: home directory removed: $home"
+        else
+            echo "WARNING: home path still exists: $home"
+        fi
+    fi
+
+    # Final /etc/group membership verification.
+    if awk -F: -v u="$user" '
+        {
+            n=split($4,a,",")
+            for (i=1; i<=n; i++) {
+                if (a[i] == u)
+                    found=1
+            }
+        }
+        END {exit !found}
+    ' /etc/group; then
+        echo "WARNING: $user is still referenced as a member in /etc/group"
+    else
+        echo "PASS: no $user membership remains in /etc/group"
+    fi
+
+    # Verify no same-name private group remains unless intentionally retained.
+    if group_exists "$user"; then
+        echo "INFO: group '$user' still exists; it was retained because it is in use or could not be removed."
+    else
+        echo "PASS: no unused same-name group remains for $user"
+    fi
+
+    # Validate local account databases after deletion.
+    pwck -r >/dev/null || echo "WARNING: pwck found an issue after deleting $user."
+    grpck -r >/dev/null || echo "WARNING: grpck found an issue after deleting $user."
+
+    echo "Complete deletion finished for: $user"
+}
+
+# ------------------------------------------------------------
 # Check unauthorized local human users
 # ------------------------------------------------------------
 
@@ -582,10 +801,31 @@ echo "========================================"
 echo "Checking for unauthorized human users"
 echo "========================================"
 
-while IFS=: read -r name _ uid gid gecos home shell; do
-    if ! is_human_user "$name" "$uid" "$home" "$shell"; then
-        continue
-    fi
+# Snapshot human-user records before making deletions. Reading /etc/passwd
+# directly while userdel is rewriting it can otherwise cause later entries
+# to be skipped.
+mapfile -t HUMAN_USER_RECORDS < <(
+    awk -F: -v min="$UID_MIN_VALUE" -v max="$UID_MAX_VALUE" '
+        function interactive(shell) {
+            return shell ~ /(\/bash|\/sh|\/dash|\/zsh|\/rbash|\/ksh)$/
+        }
+
+        $1 != "root" &&
+        $1 != "nobody" &&
+        (
+            (($3 >= min && $3 <= max) && interactive($7)) ||
+            ($6 ~ /^\/home\// && interactive($7))
+        ) {
+            print $0
+        }
+    ' /etc/passwd
+)
+
+for record in "${HUMAN_USER_RECORDS[@]}"; do
+    IFS=: read -r name _ uid gid gecos home shell <<<"$record"
+
+    # The account may already have been removed by an earlier cleanup step.
+    local_user_exists "$name" || continue
 
     if [[ -n "${ALL_AUTHORIZED_SET[$name]+x}" ]]; then
         echo "Authorized user: $name"
@@ -594,8 +834,12 @@ while IFS=: read -r name _ uid gid gecos home shell; do
 
     echo
     echo "Unauthorized local user found: $name"
+    echo "  UID:   $uid"
+    echo "  GID:   $gid"
+    echo "  Home:  $home"
+    echo "  Shell: $shell"
     echo "1) Lock account"
-    echo "2) Delete account and home directory"
+    echo "2) Delete account, home directory, memberships, and unused private group"
     echo "3) Skip"
 
     choice=""
@@ -611,17 +855,15 @@ while IFS=: read -r name _ uid gid gecos home shell; do
                 echo "WARNING: $name is currently logged in."
                 echo "Locking it instead of deleting an active account."
                 usermod -L -s /usr/sbin/nologin -- "$name"
-            elif userdel -r -- "$name"; then
-                echo "Deleted $name and its home directory"
             else
-                echo "WARNING: Failed to delete $name"
+                remove_user_completely "$name"
             fi
             ;;
         *)
             echo "Skipped $name"
             ;;
     esac
-done < /etc/passwd
+done
 
 # ------------------------------------------------------------
 # Create missing authorized users and administrators
@@ -844,6 +1086,15 @@ if awk -F: '$3 == 0 && $1 != "root" {found=1} END {exit !found}' /etc/passwd; th
 else
     echo "PASS: root is the only UID-0 account."
 fi
+
+echo
+echo "Deleted-account verification notes:"
+echo "  Deleted users are verified at deletion time against:"
+echo "    /etc/passwd"
+echo "    /etc/shadow"
+echo "    /etc/group memberships"
+echo "    configured /home path"
+echo "    unused same-name private group"
 
 echo
 echo "Authorized homes:"
