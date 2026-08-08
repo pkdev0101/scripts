@@ -1,21 +1,41 @@
+# /etc/pam.d/common-password - password-related modules common to all services
 #
-# /etc/pam.d/common-password
+# This file is included from other service-specific PAM config files,
+# and should contain a list of modules that define the services to be
+# used to change user passwords. The default is pam_unix.
+
+# Explanation of pam_unix options:
 #
+# The "yescrypt" option enables hashed passwords using the yescrypt
+# algorithm, introduced in Debian 11. Without this option, the default
+# is Unix crypt. Prior releases used the option "sha512"; if a shadow
+# password hash will be shared between Debian 11 and older releases
+# replace "yescrypt" with "sha512" for compatibility.
+#
+# The "obscure" option replaces the old `OBSCURE_CHECKS_ENAB' option
+# in login.defs. See the pam_unix manpage for other options.
 
-# Enforce strong password quality
-password requisite pam_pwquality.so retry=3 minlen=14 difok=4 dcredit=-1 ucredit=-1 lcredit=-1 ocredit=-1 maxrepeat=2 maxsequence=3 maxclassrepeat=4 reject_username gecoscheck enforce_for_root
+# As of pam 1.0.1-6, this file is managed by pam-auth-update by default.
+# To take advantage of this, it is recommended that you configure any
+# local modules either before or after the default block, and use
+# pam-auth-update to manage selection of other modules. See
+# pam-auth-update(8) for details.
 
-# Prevent reuse of the last 5 passwords
-password requisite pam_pwhistory.so remember=5 use_authtok enforce_for_root
+# here are the per-package modules (the "Primary" block)
 
-# Store passwords securely using yescrypt
-password [success=1 default=ignore] pam_unix.so obscure use_authtok try_first_pass yescrypt
+password	requisite			pam_pwquality.so retry=3 minlen=14 difok=4 dcredit=-1 ucredit=-1 lcredit=-1 ocredit=-1 maxrepeat=2 maxsequence=3 maxclassrepeat=4 reject_username gecoscheck enforce_for_root
+password	[success=1 default=ignore]	pam_unix.so obscure use_authtok try_first_pass yescrypt remember=5
+# here's the fallback if no module succeeds
+password        requisite                       pam_pwhistory.so remember=5 use_authtok enforce_for_root
+password	requisite			pam_deny.so
+# prime the stack with a positive return value if there isn't one already;
+# this avoids us returning an error just because nothing sets a success code
+# since the modules above will each just jump around
 
-# Fail securely if nothing succeeds
-password requisite pam_deny.so
+password	required			pam_permit.so
 
-# Required PAM success handling
-password required pam_permit.so
+# and here are more per-package modules (the "Additional" block)
 
-# GNOME keyring integration
-password optional pam_gnome_keyring.so
+password	optional			pam_gnome_keyring.so
+
+# end of pam-auth-update config
