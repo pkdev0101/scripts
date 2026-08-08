@@ -1,22 +1,41 @@
 #!/usr/bin/env bash
 #
-# tmp-proc-fstab-hardening.sh
+# tmp-local-policies-hardening.sh
 #
-# Ubuntu /etc/fstab hardening for:
-#   /tmp  -> noexec,nosuid,nodev
-#   /proc -> hidepid=2
+# Ubuntu hardening for:
 #
-# This script:
-#   - Backs up /etc/fstab
-#   - Ensures /tmp is root:root mode 1777
-#   - Adds/replaces the /tmp entry in /etc/fstab
-#   - Adds/replaces the /proc entry in /etc/fstab
-#   - Validates /etc/fstab
-#   - Remounts /tmp and /proc
-#   - Verifies the final settings
+#   /tmp
+#     - tmpfs
+#     - noexec
+#     - nosuid
+#     - nodev
+#     - root:root 1777
+#
+#   /var/tmp
+#     - stays persistent
+#     - root:root 1777
+#     - optional self-bind mount with noexec,nosuid,nodev
+#
+#   /dev/shm
+#     - tmpfs
+#     - noexec
+#     - nosuid
+#     - nodev
+#     - root:root 1777
+#
+#   /proc
+#     - hidepid=2
+#
+#   debugfs
+#     - /sys/kernel/debug restricted with mode=0700
+#
+#   kernel pointers
+#     - kernel.kptr_restrict=2
+#
+# The script backs up files before modifying them and validates /etc/fstab.
 #
 # Run:
-#   sudo bash tmp-proc-fstab-hardening.sh
+#   sudo bash tmp-local-policies-hardening.sh
 #
 
 set -Eeuo pipefail
@@ -24,17 +43,27 @@ IFS=$'\n\t'
 umask 077
 
 if [[ $EUID -ne 0 ]]; then
-    echo "ERROR: Run this script as root or with sudo."
+    echo "ERROR: Run this script with sudo/root."
     exit 1
 fi
 
 FSTAB="/etc/fstab"
-TIMESTAMP="$(date +%Y%m%d-%H%M%S)"
-BACKUP_DIR="/root/fstab-hardening-backup-$TIMESTAMP"
-FSTAB_BACKUP="$BACKUP_DIR/fstab"
+SYSCTL_FILE="/etc/sysctl.d/99-local-kernel-hardening.conf"
 
-TMP_LINE='tmpfs   /tmp    tmpfs   defaults,noexec,nosuid,nodev   0   0'
-PROC_LINE='proc    /proc   proc    defaults,hidepid=2              0   0'
+TIMESTAMP="$(date +%Y%m%d-%H%M%S)"
+BACKUP_DIR="/root/tmp-local-hardening-backup-$TIMESTAMP"
+
+# Change these if the VM needs more temporary storage.
+TMP_SIZE="${TMP_SIZE:-1G}"
+SHM_SIZE="${SHM_SIZE:-512M}"
+
+# Set to "no" if you do not want a separate hardened bind mount for /var/tmp.
+HARDEN_VAR_TMP_MOUNT="${HARDEN_VAR_TMP_MOUNT:-yes}"
+
+TMP_LINE="tmpfs   /tmp              tmpfs     defaults,noexec,nosuid,nodev,size=$TMP_SIZE,mode=1777   0 0"
+SHM_LINE="tmpfs   /dev/shm          tmpfs     defaults,noexec,nosuid,nodev,size=$SHM_SIZE,mode=1777   0 0"
+PROC_LINE="proc    /proc             proc      defaults,hidepid=2                                  0 0"
+DEBUGFS_LINE="debugfs /sys/kernel/debug debugfs   defaults,mode=0700                                 0 0"
 
 section() {
     echo
@@ -43,83 +72,182 @@ section() {
     echo "============================================================"
 }
 
-section "1. PRE-CHECK"
+backup_file() {
+    local file="$1"
+    [[ -e "$file" ]] || return 0
+
+    local name
+    name="${file#/}"
+    name="${name//\//_}"
+
+    cp -a -- "$file" "$BACKUP_DIR/$name"
+}
+
+verify_dir() {
+    local path="$1"
+    stat -c '%A %a %U:%G %n' "$path"
+}
+
+verify_mount_option() {
+    local path="$1"
+    local option="$2"
+    local opts
+
+    opts="$(findmnt -no OPTIONS --target "$path" 2>/dev/null || true)"
+
+    if tr ',' '\n' <<<"$opts" | grep -Fxq "$option"; then
+        echo "PASS: $path has $option"
+    else
+        echo "WARNING: $path is missing $option"
+    fi
+}
+
+# ------------------------------------------------------------
+# 1. Preflight
+# ------------------------------------------------------------
+
+section "1. PRE-FLIGHT"
 
 [[ -f "$FSTAB" ]] || {
     echo "ERROR: $FSTAB does not exist."
     exit 1
 }
 
-command -v findmnt >/dev/null 2>&1 || {
-    echo "ERROR: findmnt is required."
-    exit 1
-}
+for cmd in findmnt mount mountpoint python3 sysctl; do
+    command -v "$cmd" >/dev/null 2>&1 || {
+        echo "ERROR: Missing required command: $cmd"
+        exit 1
+    }
+done
 
-command -v mount >/dev/null 2>&1 || {
-    echo "ERROR: mount is required."
-    exit 1
-}
-
-echo "Current /tmp mount:"
+echo "Current mounts:"
 findmnt /tmp 2>/dev/null || true
+findmnt /var/tmp 2>/dev/null || true
+findmnt /dev/shm 2>/dev/null || true
+findmnt /proc 2>/dev/null || true
+findmnt /sys/kernel/debug 2>/dev/null || true
 
 echo
-echo "Current /proc mount:"
-findmnt /proc 2>/dev/null || true
+echo "Current kernel.kptr_restrict:"
+sysctl kernel.kptr_restrict 2>/dev/null || true
 
 
-section "2. BACK UP /etc/fstab"
+# ------------------------------------------------------------
+# 2. Backup
+# ------------------------------------------------------------
+
+section "2. BACKUPS"
 
 install -d -m 700 -o root -g root "$BACKUP_DIR"
-cp -a "$FSTAB" "$FSTAB_BACKUP"
 
-echo "Backup saved to:"
-echo "  $FSTAB_BACKUP"
+backup_file "$FSTAB"
+backup_file "$SYSCTL_FILE"
+backup_file "/etc/systemd/system/var-tmp-hardening.service"
+
+findmnt /tmp > "$BACKUP_DIR/tmp-before.txt" 2>&1 || true
+findmnt /var/tmp > "$BACKUP_DIR/var-tmp-before.txt" 2>&1 || true
+findmnt /dev/shm > "$BACKUP_DIR/dev-shm-before.txt" 2>&1 || true
+findmnt /proc > "$BACKUP_DIR/proc-before.txt" 2>&1 || true
+findmnt /sys/kernel/debug > "$BACKUP_DIR/debugfs-before.txt" 2>&1 || true
+sysctl kernel.kptr_restrict > "$BACKUP_DIR/kptr-before.txt" 2>&1 || true
+
+echo "Backup directory:"
+echo "  $BACKUP_DIR"
 
 
-section "3. FIX /tmp DIRECTORY PERMISSIONS"
+# ------------------------------------------------------------
+# 3. Secure temp directory permissions
+# ------------------------------------------------------------
 
-mkdir -p /tmp
-chown root:root /tmp
-chmod 1777 /tmp
+section "3. TEMP DIRECTORY PERMISSIONS"
 
-echo "Current /tmp permissions:"
-stat -c '%A %a %U:%G %n' /tmp
+mkdir -p /tmp /var/tmp /dev/shm
+
+chown root:root /tmp /var/tmp /dev/shm
+chmod 1777 /tmp /var/tmp /dev/shm
+
+verify_dir /tmp
+verify_dir /var/tmp
+verify_dir /dev/shm
 
 
-section "4. UPDATE /etc/fstab"
+# ------------------------------------------------------------
+# 4. Secure debugfs mountpoint
+# ------------------------------------------------------------
 
-TMP_FSTAB="$(mktemp)"
-trap 'rm -f "$TMP_FSTAB"' EXIT
+section "4. DEBUGFS MOUNTPOINT"
 
-# Replace any existing /tmp and /proc filesystem entries.
-# Preserve every unrelated line in /etc/fstab.
-awk -v tmp_line="$TMP_LINE" -v proc_line="$PROC_LINE" '
+mkdir -p /sys/kernel/debug
+
+chown root:root /sys/kernel/debug
+chmod 0700 /sys/kernel/debug
+
+verify_dir /sys/kernel/debug
+
+
+# ------------------------------------------------------------
+# 5. Build new /etc/fstab
+# ------------------------------------------------------------
+
+section "5. UPDATE /etc/fstab"
+
+NEW_FSTAB="$(mktemp)"
+trap 'rm -f "$NEW_FSTAB"' EXIT
+
+# Preserve all unrelated entries.
+# Replace any existing entries for:
+#   /tmp
+#   /dev/shm
+#   /proc
+#   /sys/kernel/debug
+#
+# This prevents duplicates.
+
+awk \
+    -v tmp="$TMP_LINE" \
+    -v shm="$SHM_LINE" \
+    -v proc="$PROC_LINE" \
+    -v debugfs="$DEBUGFS_LINE" '
 BEGIN {
     tmp_done=0
+    shm_done=0
     proc_done=0
+    debug_done=0
 }
 
-# Keep comments and blank lines unchanged.
 /^[[:space:]]*#/ || /^[[:space:]]*$/ {
     print
     next
 }
 
-# Replace any existing /tmp mount entry.
 $2 == "/tmp" {
     if (!tmp_done) {
-        print tmp_line
+        print tmp
         tmp_done=1
     }
     next
 }
 
-# Replace any existing /proc mount entry.
+$2 == "/dev/shm" {
+    if (!shm_done) {
+        print shm
+        shm_done=1
+    }
+    next
+}
+
 $2 == "/proc" {
     if (!proc_done) {
-        print proc_line
+        print proc
         proc_done=1
+    }
+    next
+}
+
+$2 == "/sys/kernel/debug" {
+    if (!debug_done) {
+        print debugfs
+        debug_done=1
     }
     next
 }
@@ -130,55 +258,63 @@ $2 == "/proc" {
 
 END {
     if (!tmp_done)
-        print tmp_line
+        print tmp
+
+    if (!shm_done)
+        print shm
 
     if (!proc_done)
-        print proc_line
+        print proc
+
+    if (!debug_done)
+        print debugfs
 }
-' "$FSTAB" > "$TMP_FSTAB"
+' "$FSTAB" > "$NEW_FSTAB"
 
 
-section "5. VALIDATE NEW /etc/fstab"
+# ------------------------------------------------------------
+# 6. Validate proposed fstab
+# ------------------------------------------------------------
 
-if ! findmnt --verify --verbose --tab-file "$TMP_FSTAB"; then
+section "6. VALIDATE PROPOSED /etc/fstab"
+
+if ! findmnt --verify --verbose --tab-file "$NEW_FSTAB"; then
     echo
     echo "ERROR: Proposed /etc/fstab failed validation."
-    echo "No changes were applied."
+    echo "No fstab changes were applied."
     exit 1
 fi
 
-cp "$TMP_FSTAB" "$FSTAB"
+cp "$NEW_FSTAB" "$FSTAB"
 chown root:root "$FSTAB"
 chmod 644 "$FSTAB"
 
-echo
-echo "Updated /etc/fstab entries:"
-grep -E '^[^#].*[[:space:]]/(tmp|proc)[[:space:]]' "$FSTAB" || true
-
-
-section "6. RELOAD SYSTEMD"
-
 systemctl daemon-reload
 
+echo
+echo "Installed hardening entries:"
+grep -E '^[^#].*[[:space:]]/(tmp|dev/shm|proc|sys/kernel/debug)[[:space:]]' \
+    "$FSTAB" || true
 
-section "7. APPLY /tmp HARDENING"
 
-# If /tmp is not currently a separate mount, mount it from fstab.
-# If it is already mounted, remount it with the new fstab options.
+# ------------------------------------------------------------
+# 7. Apply /tmp
+# ------------------------------------------------------------
+
+section "7. APPLY /tmp"
 
 if mountpoint -q /tmp; then
     if mount -o remount /tmp; then
-        echo "/tmp remounted successfully."
+        echo "/tmp remounted."
     else
-        echo "WARNING: Could not remount /tmp live."
-        echo "The /etc/fstab entry is persistent and will apply after reboot."
+        echo "NOTICE: Could not live-remount /tmp."
+        echo "The fstab setting will apply after reboot."
     fi
 else
     if mount /tmp; then
-        echo "/tmp mounted successfully."
+        echo "/tmp mounted."
     else
-        echo "WARNING: Could not mount /tmp live."
-        echo "The /etc/fstab entry is persistent and will apply after reboot."
+        echo "WARNING: Could not mount /tmp now."
     fi
 fi
 
@@ -186,113 +322,297 @@ chown root:root /tmp
 chmod 1777 /tmp
 
 
-section "8. APPLY /proc HARDENING"
+# ------------------------------------------------------------
+# 8. Apply /dev/shm
+# ------------------------------------------------------------
 
-if mount -o remount /proc; then
-    echo "/proc remounted successfully."
+section "8. APPLY /dev/shm"
+
+if mountpoint -q /dev/shm; then
+    if mount -o remount /dev/shm; then
+        echo "/dev/shm remounted."
+    else
+        echo "NOTICE: Could not live-remount /dev/shm."
+        echo "The fstab setting will apply after reboot."
+    fi
 else
-    echo "WARNING: Could not remount /proc live."
-    echo "The /etc/fstab entry is persistent and will apply after reboot."
+    if mount /dev/shm; then
+        echo "/dev/shm mounted."
+    else
+        echo "WARNING: Could not mount /dev/shm now."
+    fi
+fi
+
+chown root:root /dev/shm
+chmod 1777 /dev/shm
+
+
+# ------------------------------------------------------------
+# 9. Harden /var/tmp
+# ------------------------------------------------------------
+
+section "9. HARDEN /var/tmp"
+
+chown root:root /var/tmp
+chmod 1777 /var/tmp
+
+if [[ "$HARDEN_VAR_TMP_MOUNT" =~ ^([Yy][Ee][Ss]|[Yy]|1|true)$ ]]; then
+
+    cat > /etc/systemd/system/var-tmp-hardening.service <<'EOF'
+[Unit]
+Description=Apply security mount flags to /var/tmp
+After=local-fs.target
+Before=multi-user.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+
+# Keep /var/tmp on its normal persistent filesystem, but create a separate
+# bind-mount view to which security options can be applied.
+ExecStart=/bin/mount --bind /var/tmp /var/tmp
+ExecStart=/bin/mount -o remount,bind,rw,nosuid,nodev,noexec /var/tmp
+ExecStart=/bin/chown root:root /var/tmp
+ExecStart=/bin/chmod 1777 /var/tmp
+
+ExecStop=/bin/umount /var/tmp
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+    chown root:root /etc/systemd/system/var-tmp-hardening.service
+    chmod 644 /etc/systemd/system/var-tmp-hardening.service
+
+    systemctl daemon-reload
+    systemctl enable var-tmp-hardening.service >/dev/null
+
+    if systemctl restart var-tmp-hardening.service; then
+        echo "/var/tmp hardened with nosuid,nodev,noexec."
+    else
+        echo "WARNING: Could not apply /var/tmp bind hardening."
+        systemctl status var-tmp-hardening.service --no-pager || true
+    fi
+
+else
+    echo "HARDEN_VAR_TMP_MOUNT=no"
+    echo "/var/tmp remains persistent with root:root mode 1777."
 fi
 
 
-section "9. VERIFY /etc/fstab"
+# ------------------------------------------------------------
+# 10. Apply /proc hidepid
+# ------------------------------------------------------------
+
+section "10. APPLY /proc hidepid=2"
+
+if mount -o remount /proc; then
+    echo "/proc remounted."
+else
+    echo "WARNING: Could not live-remount /proc."
+    echo "The fstab setting will apply after reboot."
+fi
+
+
+# ------------------------------------------------------------
+# 11. Apply debugfs restriction
+# ------------------------------------------------------------
+
+section "11. APPLY DEBUGFS RESTRICTION"
+
+if findmnt -t debugfs /sys/kernel/debug >/dev/null 2>&1; then
+
+    if mount -o remount,mode=0700 /sys/kernel/debug; then
+        echo "debugfs remounted with mode=0700."
+    else
+        echo "WARNING: Could not live-remount debugfs."
+        echo "The fstab setting will apply after reboot."
+    fi
+
+else
+    echo "debugfs is currently not mounted."
+    echo "Leaving it unmounted is restrictive."
+    echo "If it is mounted later, fstab specifies mode=0700."
+fi
+
+chown root:root /sys/kernel/debug
+chmod 0700 /sys/kernel/debug
+
+
+# ------------------------------------------------------------
+# 12. kernel.kptr_restrict
+# ------------------------------------------------------------
+
+section "12. kernel.kptr_restrict"
+
+cat > "$SYSCTL_FILE" <<'EOF'
+# Restrict exposure of kernel pointer addresses.
+kernel.kptr_restrict = 2
+EOF
+
+chown root:root "$SYSCTL_FILE"
+chmod 644 "$SYSCTL_FILE"
+
+sysctl -w kernel.kptr_restrict=2
+
+
+
+# ------------------------------------------------------------
+# 13. Validate final fstab
+# ------------------------------------------------------------
+
+section "13. FINAL /etc/fstab VALIDATION"
 
 if ! findmnt --verify --verbose; then
-    echo
-    echo "ERROR: Installed /etc/fstab failed validation."
-    echo "Restoring backup."
 
-    cp -a "$FSTAB_BACKUP" "$FSTAB"
+    echo
+    echo "ERROR: Installed /etc/fstab failed verification."
+    echo "Restoring original backup."
+
+    cp -a "$BACKUP_DIR/etc_fstab" "$FSTAB"
+
     systemctl daemon-reload
 
     echo "Restored:"
-    echo "  $FSTAB_BACKUP"
+    echo "  $BACKUP_DIR/etc_fstab"
+
     exit 1
 fi
 
 
-section "10. VERIFY /tmp"
+# ------------------------------------------------------------
+# 14. Verify /tmp
+# ------------------------------------------------------------
 
-echo "fstab entry:"
+section "14. VERIFY /tmp"
+
 grep -E '^[^#]*[[:space:]]/tmp[[:space:]]' "$FSTAB" || true
-
-echo
-echo "mount information:"
 findmnt /tmp || true
 
-echo
-echo "mount options:"
-findmnt -no OPTIONS /tmp || true
+verify_mount_option /tmp noexec
+verify_mount_option /tmp nosuid
+verify_mount_option /tmp nodev
 
-echo
-echo "permissions:"
-stat -c '%A %a %U:%G %n' /tmp
+verify_dir /tmp
 
-TMP_OPTIONS="$(findmnt -no OPTIONS /tmp 2>/dev/null || true)"
 
-for option in noexec nosuid nodev; do
-    if tr ',' '\n' <<<"$TMP_OPTIONS" | grep -Fxq "$option"; then
-        echo "PASS: /tmp has $option"
-    else
-        echo "WARNING: /tmp is missing $option"
-    fi
-done
+# ------------------------------------------------------------
+# 15. Verify /var/tmp
+# ------------------------------------------------------------
 
-TMP_MODE="$(stat -c '%a' /tmp)"
-TMP_OWNER="$(stat -c '%U:%G' /tmp)"
+section "15. VERIFY /var/tmp"
 
-if [[ "$TMP_MODE" == "1777" && "$TMP_OWNER" == "root:root" ]]; then
-    echo "PASS: /tmp is root:root mode 1777"
-else
-    echo "WARNING: /tmp permissions are $TMP_OWNER mode $TMP_MODE"
+findmnt /var/tmp || true
+
+if [[ "$HARDEN_VAR_TMP_MOUNT" =~ ^([Yy][Ee][Ss]|[Yy]|1|true)$ ]]; then
+    verify_mount_option /var/tmp noexec
+    verify_mount_option /var/tmp nosuid
+    verify_mount_option /var/tmp nodev
 fi
 
+verify_dir /var/tmp
 
-section "11. VERIFY /proc"
 
-echo "fstab entry:"
+# ------------------------------------------------------------
+# 16. Verify /dev/shm
+# ------------------------------------------------------------
+
+section "16. VERIFY /dev/shm"
+
+grep -E '^[^#]*[[:space:]]/dev/shm[[:space:]]' "$FSTAB" || true
+findmnt /dev/shm || true
+
+verify_mount_option /dev/shm noexec
+verify_mount_option /dev/shm nosuid
+verify_mount_option /dev/shm nodev
+
+verify_dir /dev/shm
+
+
+# ------------------------------------------------------------
+# 17. Verify /proc
+# ------------------------------------------------------------
+
+section "17. VERIFY /proc"
+
 grep -E '^[^#]*[[:space:]]/proc[[:space:]]' "$FSTAB" || true
-
-echo
-echo "mount information:"
 findmnt /proc || true
 
-echo
-echo "mount options:"
-findmnt -no OPTIONS /proc || true
+verify_mount_option /proc hidepid=2
 
-PROC_OPTIONS="$(findmnt -no OPTIONS /proc 2>/dev/null || true)"
 
-if tr ',' '\n' <<<"$PROC_OPTIONS" | grep -Fxq "hidepid=2"; then
-    echo "PASS: /proc has hidepid=2"
+# ------------------------------------------------------------
+# 18. Verify debugfs
+# ------------------------------------------------------------
+
+section "18. VERIFY DEBUGFS"
+
+grep -E '^[^#]*[[:space:]]/sys/kernel/debug[[:space:]]' "$FSTAB" || true
+
+if findmnt -t debugfs /sys/kernel/debug >/dev/null 2>&1; then
+
+    findmnt /sys/kernel/debug || true
+    verify_mount_option /sys/kernel/debug mode=0700
+
 else
-    echo "WARNING: /proc does not currently show hidepid=2"
+    echo "debugfs is currently not mounted."
+fi
+
+verify_dir /sys/kernel/debug
+
+
+# ------------------------------------------------------------
+# 19. Verify kernel.kptr_restrict
+# ------------------------------------------------------------
+
+section "19. VERIFY kernel.kptr_restrict"
+
+CURRENT_KPTR="$(sysctl -n kernel.kptr_restrict)"
+
+if [[ "$CURRENT_KPTR" == "2" ]]; then
+    echo "PASS: kernel.kptr_restrict = 2"
+else
+    echo "WARNING: kernel.kptr_restrict = $CURRENT_KPTR"
 fi
 
 
-section "12. FINAL /etc/fstab LINES"
 
-echo
-grep -E '^[^#]*[[:space:]]/(tmp|proc)[[:space:]]' "$FSTAB" || true
+# ------------------------------------------------------------
+# 20. Final summary
+# ------------------------------------------------------------
 
-
-section "13. DONE"
+section "20. FINAL SUMMARY"
 
 echo "Expected /etc/fstab entries:"
 echo
 echo "$TMP_LINE"
+echo "$SHM_LINE"
 echo "$PROC_LINE"
+echo "$DEBUGFS_LINE"
+
+echo
+echo "Expected temporary-directory permissions:"
+echo "  /tmp      root:root 1777"
+echo "  /var/tmp  root:root 1777"
+echo "  /dev/shm  root:root 1777"
+
+echo
+echo "Expected kernel setting:"
+echo "  kernel.kptr_restrict = 2"
+
 echo
 echo "Backup:"
-echo "  $FSTAB_BACKUP"
+echo "  $BACKUP_DIR"
+
 echo
-echo "Useful verification commands:"
-echo "  grep -E '[[:space:]]/(tmp|proc)[[:space:]]' /etc/fstab"
+echo "Useful checks:"
+echo
 echo "  findmnt /tmp"
+echo "  findmnt /var/tmp"
+echo "  findmnt /dev/shm"
 echo "  findmnt /proc"
-echo "  stat -c '%A %a %U:%G %n' /tmp"
+echo "  findmnt /sys/kernel/debug"
+echo "  sysctl kernel.kptr_restrict"
+echo "  stat -c '%A %a %U:%G %n' /tmp /var/tmp /dev/shm /sys/kernel/debug"
 echo
-echo "Expected:"
-echo "  /tmp  -> noexec,nosuid,nodev"
-echo "  /proc -> hidepid=2"
+echo "DONE."
