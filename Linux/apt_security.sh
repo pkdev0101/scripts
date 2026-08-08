@@ -34,6 +34,7 @@ sudo cp -a /etc/apt/sources.list "$BACKUP/sources.list.bak" 2>/dev/null
 sudo cp -a /etc/apt/sources.list.d "$BACKUP/sources.list.d.bak" 2>/dev/null
 sudo cp -a /etc/apt/trusted.gpg "$BACKUP/trusted.gpg.bak" 2>/dev/null
 sudo cp -a /etc/apt/trusted.gpg.d "$BACKUP/trusted.gpg.d.bak" 2>/dev/null
+sudo cp -a /etc/update-manager/release-upgrades "$BACKUP/release-upgrades.bak" 2>/dev/null
 
 echo "======================"
 echo "Writing hardened APT drop-in: /etc/apt/apt.conf.d/99-security-hardening"
@@ -72,6 +73,19 @@ Unattended-Upgrade::SyslogEnable "true";
 EOF
 sudo chown root:root /etc/apt/apt.conf.d/99-security-hardening
 sudo chmod 644 /etc/apt/apt.conf.d/99-security-hardening
+
+echo "======================"
+echo "Disabling release upgrades (do-release-upgrade / update-manager)"
+if [ -f /etc/update-manager/release-upgrades ]; then
+    if sudo grep -qE '^\s*Prompt\s*=' /etc/update-manager/release-upgrades; then
+        sudo sed -i 's/^\s*Prompt\s*=.*/Prompt=never/' /etc/update-manager/release-upgrades
+    else
+        printf '\nPrompt=never\n' | sudo tee -a /etc/update-manager/release-upgrades >/dev/null
+    fi
+    echo "Set Prompt=never in /etc/update-manager/release-upgrades"
+else
+    echo "/etc/update-manager/release-upgrades not present (ubuntu-release-upgrader-core not installed) - nothing to disable"
+fi
 
 echo "======================"
 echo "Enabling automatic update services"
@@ -327,3 +341,60 @@ if [ "$PERM_COUNT" -gt 0 ]; then
     echo
 fi
 echo "$BAR"
+
+# ----------------------------------------------------------------------
+# Offer to show, per file, what actually changed vs. the original file
+# shipped in the installed .deb (requires the .deb still cached in
+# /var/cache/apt/archives - same limitation as the permissions check above).
+# ----------------------------------------------------------------------
+show_original_diff() {
+    local path="$1" pkg deb tmpdir
+    pkg=$(dpkg -S "$path" 2>/dev/null | cut -d: -f1)
+    if [ -z "$pkg" ]; then
+        echo "  (owning package unknown for $path - cannot locate original)"
+        return
+    fi
+    deb=""
+    shopt -s nullglob
+    for d in "$CACHE_DIR"/*.deb; do
+        [ "$(dpkg-deb -f "$d" Package 2>/dev/null)" = "$pkg" ] && deb="$d"
+    done
+    shopt -u nullglob
+    if [ -z "$deb" ]; then
+        echo "  (no cached .deb for $pkg in $CACHE_DIR for $path - run 'sudo apt-get install --reinstall --download-only $pkg' then re-run this script)"
+        return
+    fi
+    tmpdir=$(mktemp -d)
+    if dpkg-deb -x "$deb" "$tmpdir" 2>/dev/null && [ -f "$tmpdir$path" ]; then
+        echo "  --- $path (package: $pkg, original from $(basename "$deb")) ---"
+        diff -u "$tmpdir$path" "$path" | sed 's/^/  /'
+    else
+        echo "  (could not extract $path from $(basename "$deb"))"
+    fi
+    rm -rf "$tmpdir"
+}
+
+if command -v dpkg-deb >/dev/null 2>&1 && { [ -s "$MODIFIED_LOG" ] || [ -s "$CONFIG_LOG" ]; }; then
+    SHOW_DIFF="n"
+    if [ -r /dev/tty ]; then
+        printf '%sShow diffs for the content-changed file(s) above against the original package? [y/N] %s' "$CYAN" "$RESET"
+        read -r SHOW_DIFF < /dev/tty
+    fi
+    case "$SHOW_DIFF" in
+        y|Y|yes|YES)
+            if [ -s "$MODIFIED_LOG" ]; then
+                echo
+                echo "--- Content changed (debsums) ---"
+                while IFS= read -r f; do [ -n "$f" ] && show_original_diff "$f"; done < "$MODIFIED_LOG"
+            fi
+            if [ -s "$CONFIG_LOG" ]; then
+                echo
+                echo "--- Configuration files changed from package default ---"
+                while IFS= read -r f; do [ -n "$f" ] && show_original_diff "$f"; done < "$CONFIG_LOG"
+            fi
+            ;;
+        *)
+            echo "Skipping diffs."
+            ;;
+    esac
+fi
