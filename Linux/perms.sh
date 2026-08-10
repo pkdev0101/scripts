@@ -129,11 +129,17 @@ secure_path /etc/default/grub root:root 644
 echo "Changing sysctl permissions"
 secure_path /etc/sysctl.conf root:root 644
 
+echo "Removing other-write permission from /usr"
+chmod o-w /usr
+
 echo "Securing root home directory"
 secure_path /root root:root 700
 
 echo "Securing SSH configuration"
 secure_path /etc/ssh/sshd_config root:root 600
+
+echo "Securing SSH configuration drop-in directory"
+secure_path /etc/ssh/sshd_config.d root:root 600
 
 echo "Securing SSH systemd service unit"
 secure_path /usr/lib/systemd/system/ssh.service root:root 644
@@ -176,6 +182,9 @@ secure_path /srv/ftp root:root 755
 secure_path /etc/apparmor root:root 755
 secure_path /etc/apparmor.d root:root 755
 
+echo "Securing the snakeoil certificate"
+secure_path /etc/ssl/certs/ssl-cert-snakeoil.pem root:root 640
+
 echo "Securing the snakeoil private key"
 if [[ -f /etc/ssl/private/ssl-cert-snakeoil.key ]]; then
     if getent group ssl-cert >/dev/null 2>&1; then
@@ -198,7 +207,7 @@ echo "Securing cron configuration"
 # /etc/cron.d is a directory. It needs execute permission, so use 700
 # for the directory and 600 for the files inside it.
 if [[ -d /etc/cron.d ]]; then
-    secure_path /etc/cron.d root:root 700
+    secure_path /etc/cron.d root:root 600
     while IFS= read -r -d '' f; do
         secure_path "$f" root:root 600
     done < <(find /etc/cron.d -maxdepth 1 -type f -print0 2>/dev/null)
