@@ -129,8 +129,14 @@ secure_path /etc/default/grub root:root 644
 echo "Changing sysctl permissions"
 secure_path /etc/sysctl.conf root:root 644
 
+echo "Securing root home directory"
+secure_path /root root:root 700
+
 echo "Securing SSH configuration"
 secure_path /etc/ssh/sshd_config root:root 600
+
+echo "Securing SSH systemd service unit"
+secure_path /usr/lib/systemd/system/ssh.service root:root 644
 
 echo "Securing SSH private host keys"
 while IFS= read -r -d '' f; do
@@ -151,6 +157,9 @@ if [[ -d /etc/sudoers.d ]]; then
         secure_path "$f" root:root 440
     done < <(find /etc/sudoers.d -maxdepth 1 -type f -print0 2>/dev/null)
 fi
+
+echo "Securing pam_pwquality module permissions"
+secure_path /usr/lib/x86_64-linux-gnu/security/pam_pwquality.so root:root 644
 
 echo "Securing PAM configuration"
 if [[ -d /etc/pam.d ]]; then
@@ -195,7 +204,7 @@ if [[ -d /etc/cron.d ]]; then
     done < <(find /etc/cron.d -maxdepth 1 -type f -print0 2>/dev/null)
 fi
 
-secure_path /etc/crontab root:root 600
+secure_path /etc/crontab root:root 644
 secure_path /etc/anacrontab root:root 600
 
 for directory in /etc/cron.hourly /etc/cron.daily /etc/cron.weekly /etc/cron.monthly; do
