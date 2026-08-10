@@ -3,8 +3,9 @@
 # OpenSSH hardening script
 # - Forces SSH to port 22
 # - Disables password authentication
-# - Generates and authorizes an SSH key for any non-system user who doesn't
-#   already have one, so no one is locked out by the change above
+# - Preserves the main user's SSH directory
+# - Deletes and regenerates SSH keys for every other normal login user
+# - Authorizes the newly generated public keys and fixes permissions
 # - Secures SSH configuration and key permissions
 # - Creates a backup
 # - Validates configuration before reloading SSH
@@ -48,63 +49,97 @@ if [[ -z "$SSHD_BIN" ]]; then
 fi
 
 ###############################################################################
-# Make sure key authentication is available
+# Reset SSH keys for all normal users except the main user
 ###############################################################################
 #
-# PasswordAuthentication will be disabled below. Rather than just checking
-# for an existing key and refusing to proceed, generate and authorize one
-# for any non-system user (root or uid >= 1000, with a real shell) that
-# doesn't already have one, so no account is locked out of SSH access.
+# The main user is the account that invoked this script through sudo.
+# You can override it explicitly when needed:
+#   sudo MAIN_USER=username bash ./ssh.sh
+#
+# For every OTHER normal login user:
+#   1. Delete the existing ~/.ssh directory and all keys inside it.
+#   2. Create a fresh ~/.ssh directory.
+#   3. Generate a new Ed25519 key pair.
+#   4. Authorize the new public key in authorized_keys.
+#   5. Apply secure ownership and permissions.
+#
+# System accounts, root, nologin/false shells, and homes outside /home are skipped.
+
+MAIN_USER="${MAIN_USER:-${SUDO_USER:-}}"
+
+if [[ -z "$MAIN_USER" || "$MAIN_USER" == "root" ]]; then
+    echo "ERROR: Could not safely determine the main non-root user."
+    echo "Run with sudo from the main account, or specify it explicitly:"
+    echo "sudo MAIN_USER=<main-username> bash $0"
+    exit 1
+fi
+
+if ! id "$MAIN_USER" >/dev/null 2>&1; then
+    echo "ERROR: MAIN_USER '$MAIN_USER' does not exist."
+    exit 1
+fi
 
 echo
-echo "Ensuring non-system users have an authorized SSH key..."
+echo "Main user preserved: $MAIN_USER"
+echo "Resetting SSH keys for all other normal users..."
 
 generated_key_users=()
 
 while IFS=: read -r username _ uid _ _ home shell; do
-    if (( uid != 0 && uid < 1000 )); then
+    # Only normal non-root users.
+    if (( uid < 1000 )); then
         continue
     fi
 
+    # Never modify the primary/main user's SSH material.
+    if [[ "$username" == "$MAIN_USER" ]]; then
+        echo "Preserving existing SSH directory for main user: $username"
+        continue
+    fi
+
+    # Skip non-login accounts.
     if [[ "$shell" == */nologin || "$shell" == */false ]]; then
         continue
     fi
 
-    # Same home-directory scope as the permission-normalization pass below,
-    # so every key generated here is guaranteed to get its ownership and
-    # permissions fixed up later in this script.
-    if [[ "$home" != "/root" && "$home" != /home/* ]]; then
+    # Limit destructive key reset to normal /home user profiles.
+    if [[ "$home" != /home/* || ! -d "$home" ]]; then
         continue
     fi
 
-    if [[ ! -d "$home" ]]; then
-        continue
-    fi
-
+    primary_group="$(id -gn "$username")"
     user_ssh_directory="$home/.ssh"
+    key_path="$user_ssh_directory/id_ed25519"
     authorized_keys_path="$user_ssh_directory/authorized_keys"
 
-    if [[ -s "$authorized_keys_path" ]]; then
-        echo "Found authorized SSH keys for: $username"
-        continue
-    fi
+    echo "Resetting SSH keys for: $username"
 
-    mkdir -p "$user_ssh_directory"
+    # Remove all old SSH keys/config/trust material for this user.
+    rm -rf -- "$user_ssh_directory"
 
-    key_path="$user_ssh_directory/id_ed25519"
+    # Recreate a clean SSH directory.
+    install -d \
+        --owner="$username" \
+        --group="$primary_group" \
+        --mode=700 \
+        "$user_ssh_directory"
 
-    # Generated with no passphrase so this can run unattended. Ownership
-    # and permissions are normalized for every user later in this script.
-    # The private key still lives on this host - for real remote access,
-    # move it to the actual client machine and remove it from here.
-    if [[ ! -f "$key_path" ]]; then
+    # Generate a fresh Ed25519 key pair as the user so ownership is correct.
+    runuser -u "$username" -- \
         ssh-keygen -t ed25519 -N '' -f "$key_path" -q
-    fi
 
-    cat "$key_path.pub" >> "$authorized_keys_path"
+    # Authorize the newly generated public key.
+    cat "$key_path.pub" > "$authorized_keys_path"
+
+    # Normalize ownership and permissions.
+    chown -R "$username:$primary_group" "$user_ssh_directory"
+    chmod 700 "$user_ssh_directory"
+    chmod 600 "$key_path"
+    chmod 644 "$key_path.pub"
+    chmod 600 "$authorized_keys_path"
 
     generated_key_users+=("$username")
-    echo "Generated and authorized a new SSH key for: $username"
+    echo "Generated and authorized a fresh SSH key for: $username"
 done < <(getent passwd)
 
 ###############################################################################
@@ -791,7 +826,7 @@ echo "============================================================"
 
 if [[ ${#generated_key_users[@]} -gt 0 ]]; then
     echo
-    echo "New passphrase-less SSH keys were generated for: ${generated_key_users[*]}"
+    echo "Fresh passphrase-less SSH keys were regenerated for non-main users: ${generated_key_users[*]}"
     echo "Private keys are at <home>/.ssh/id_ed25519 on this host."
     echo "For real remote access, copy the private key to the actual client"
     echo "machine and remove it from this server."
