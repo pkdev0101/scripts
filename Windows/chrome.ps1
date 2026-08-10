@@ -85,6 +85,9 @@ New-ItemProperty -Path $chromePolicies -Name "DownloadRestrictions" -Value 3 -Pr
 # STIG: Ensure Browser History is Saved
 New-ItemProperty -Path $chromePolicies -Name "SavingBrowserHistoryDisabled" -Value 0 -PropertyType DWord -Force
 
+# Enable Chrome Enhanced Protection
+New-ItemProperty -Path $chromePolicies -Name "SafeBrowsingProtectionLevel" -Value 2 -PropertyType DWord -Force
+
 # STIG: Enable Safe Browsing
 New-ItemProperty -Path $chromePolicies -Name "SafeBrowsingEnabled" -Value 1 -PropertyType DWord -Force
 
@@ -169,83 +172,186 @@ New-ItemProperty -Path $chromePolicies -Name "WebRtcEventLogCollectionAllowed" -
 # STIG: Disable Chrome Development Tools
 New-ItemProperty -Path $chromePolicies -Name "DeveloperToolsAvailability" -Value 2 -PropertyType DWord -Force
 
-:: V-245539: Session-only cookies
+# V-245539: Session-only cookies
 reg add "HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google\Chrome" /v CookiesSessionOnlyForUrls /t REG_DWORD /d 1 /f
-:: V-245538: Disable QUIC
+# V-245538: Disable QUIC
 reg add "HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google\Chrome" /v QuicAllowed /t REG_DWORD /d 0 /f
-:: V-241787: Disable Web Bluetooth
+# V-241787: Disable Web Bluetooth
 reg add "HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google\Chrome" /v DefaultWebBluetoothGuardSetting /t REG_DWORD /d 2 /f
-:: V-226404: Disable AutoFill import
+# V-226404: Disable AutoFill import
 reg add "HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google\Chrome" /v ImportAutofillFormData /t REG_DWORD /d 0 /f
-:: V-226403: Disable AutoFill addresses
+# V-226403: Disable AutoFill addresses
 reg add "HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google\Chrome" /v AutofillAddressEnabled /t REG_DWORD /d 0 /f
-:: V-226402: Disable AutoFill credit cards
+# V-226402: Disable AutoFill credit cards
 reg add "HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google\Chrome" /v AutofillCreditCardEnabled /t REG_DWORD /d 0 /f
-:: V-226401: Disable Guest Mode
+# V-226401: Disable Guest Mode
 reg add "HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google\Chrome" /v BrowserGuestModeEnabled /t REG_DWORD /d 0 /f
-:: V-221598: Disable WebRTC logs
+# V-221598: Disable WebRTC logs
 reg add "HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google\Chrome" /v WebRtcEventLogCollectionAllowed /t REG_DWORD /d 0 /f
-:: V-221597: Disable anonymized data
+# V-221597: Disable anonymized data
 reg add "HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google\Chrome" /v UrlKeyedAnonymizedDataCollectionEnabled /t REG_DWORD /d 0 /f
-:: V-221596: Autoplay allowlist
+# V-221596: Autoplay allowlist
 reg add "HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google\Chrome\AutoplayAllowlist" /v 1 /t REG_SZ /d "https://approved.site" /f
-:: V-221595: Disable Autoplay
+# V-221595: Disable Autoplay
 reg add "HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google\Chrome" /v AutoplayAllowed /t REG_DWORD /d 0 /f
-:: V-221594: Disable Google Cast
+# V-221594: Disable Google Cast
 reg add "HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google\Chrome" /v EnableMediaRouter /t REG_DWORD /d 0 /f
-:: V-221593: Disable Chrome Cleanup reporting
+# V-221593: Disable Chrome Cleanup reporting
 reg add "HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google\Chrome" /v ChromeCleanupReportingEnabled /t REG_DWORD /d 0 /f
-:: V-221592: Disable Chrome Cleanup
+# V-221592: Disable Chrome Cleanup
 reg add "HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google\Chrome" /v ChromeCleanupEnabled /t REG_DWORD /d 0 /f
-:: V-221591: Disable WebUSB
+# V-221591: Disable WebUSB
 reg add "HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google\Chrome" /v DefaultWebUsbGuardSetting /t REG_DWORD /d 2 /f
-:: V-221590: Disable Safe Browsing Extended Reporting
+# V-221590: Disable Safe Browsing Extended Reporting
 reg add "HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google\Chrome" /v SafeBrowsingExtendedReportingEnabled /t REG_DWORD /d 0 /f
-:: V-221588: Block dangerous downloads
+# V-221588: Block dangerous downloads
 reg add "HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google\Chrome" /v DownloadRestrictions /t REG_DWORD /d 3 /f
-:: V-221587: Enable download prompt
+# V-221587: Enable download prompt
 reg add "HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google\Chrome" /v PromptForDownloadLocation /t REG_DWORD /d 1 /f
-:: V-221586: Disable history deletion
+# V-221586: Disable history deletion
 reg add "HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google\Chrome" /v AllowDeletingBrowserHistory /t REG_DWORD /d 0 /f
-:: V-221581: Enable history saving
+# V-221581: Enable history saving
 reg add "HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google\Chrome" /v SavingBrowserHistoryDisabled /t REG_DWORD /d 0 /f
-:: V-221580: Enable Safe Browsing
-reg add "HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google\Chrome" /v SafeBrowsingProtectionLevel /t REG_DWORD /d 1 /f
-:: V-221579: Enable revocation checks
+# V-221580: Enable Safe Browsing
+reg add "HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google\Chrome" /v SafeBrowsingProtectionLevel /t REG_DWORD /d 2 /f
+# V-221579: Enable revocation checks
 reg add "HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google\Chrome" /v EnableOnlineRevocationChecks /t REG_DWORD /d 1 /f
-:: V-221578: Disable Incognito Mode
+# V-221578: Disable Incognito Mode
 reg add "HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google\Chrome" /v IncognitoModeAvailability /t REG_DWORD /d 1 /f
-:: V-221577: Disable password import
+# V-221577: Disable password import
 reg add "HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google\Chrome" /v ImportSavedPasswords /t REG_DWORD /d 0 /f
-:: V-221576: Disable search suggestions
+# V-221576: Disable search suggestions
 reg add "HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google\Chrome" /v SearchSuggestEnabled /t REG_DWORD /d 0 /f
-:: V-221575: Disable metrics reporting
+# V-221575: Disable metrics reporting
 reg add "HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google\Chrome" /v MetricsReportingEnabled /t REG_DWORD /d 0 /f
-:: V-221574: Disable network prediction
+# V-221574: Disable network prediction
 reg add "HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google\Chrome" /v NetworkPredictionEnabled /t REG_DWORD /d 0 /f
-:: V-221573: Disable cloud print
+# V-221573: Disable cloud print
 reg add "HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google\Chrome" /v CloudPrintProxyEnabled /t REG_DWORD /d 0 /f
-:: V-221572: Disable javascript: scheme
+# V-221572: Disable javascript: scheme
 reg add "HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google\Chrome\URLBlocklist" /v 1 /t REG_SZ /d "javascript:*" /f
-:: V-221571: Disable Google Sync
+# V-221571: Disable Google Sync
 reg add "HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google\Chrome" /v SyncDisabled /t REG_DWORD /d 1 /f
-:: V-221570: Disable background processing
+# V-221570: Disable background processing
 reg add "HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google\Chrome" /v BackgroundModeEnabled /t REG_DWORD /d 0 /f
-:: V-221567: Disable Password Manager
+# V-221567: Disable Password Manager
 reg add "HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google\Chrome" /v PasswordManagerEnabled /t REG_DWORD /d 0 /f
-:: V-221566: Enable default search provider
+# V-221566: Enable default search provider
 reg add "HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google\Chrome" /v DefaultSearchProviderEnabled /t REG_DWORD /d 1 /f
-:: V-221565: Set search provider URL
+# V-221565: Set search provider URL
 reg add "HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google\Chrome" /v DefaultSearchProviderSearchURL /t REG_SZ /d "https://www.google.com/search?q={searchTerms}" /f
-:: V-221564: Set search provider name
+# V-221564: Set search provider name
 reg add "HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google\Chrome" /v DefaultSearchProviderName /t REG_SZ /d "Google" /f
-:: V-221562: Block extensions
+# V-221562: Block extensions
 reg add "HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google\Chrome\ExtensionInstallBlocklist" /v 1 /t REG_SZ /d "*" /f
-:: V-221561: Disable pop-ups
+# V-221561: Disable pop-ups
 reg add "HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google\Chrome" /v DefaultPopupsSetting /t REG_DWORD /d 2 /f
-:: V-221559: Disable location tracking
+# V-221559: Disable location tracking
 reg add "HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google\Chrome" /v DefaultGeolocationSetting /t REG_DWORD /d 2 /f
-:: V-221558: Disable WebRTC
+# V-221558: Disable WebRTC
 reg add "HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google\Chrome" /v WebRtcEnabled /t REG_DWORD /d 0 /f
 
+
+# ------------------------------------------------------------
+# Enable Chrome "Do Not Track" for existing local profiles
+# Chrome stores this as the profile preference: enable_do_not_track = true
+# Close Chrome first so it does not overwrite the Preferences file on exit.
+# ------------------------------------------------------------
+Stop-Process -Name chrome -Force -ErrorAction SilentlyContinue
+
+$chromeUserData = Join-Path $env:LOCALAPPDATA "Google\Chrome\User Data"
+
+if (Test-Path $chromeUserData) {
+    $chromeProfiles = Get-ChildItem $chromeUserData -Directory -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -eq "Default" -or $_.Name -like "Profile *" }
+
+    foreach ($profile in $chromeProfiles) {
+        $preferencesPath = Join-Path $profile.FullName "Preferences"
+
+        if (Test-Path $preferencesPath) {
+            try {
+                $preferences = Get-Content $preferencesPath -Raw | ConvertFrom-Json
+
+                if ($preferences.PSObject.Properties.Name -contains "enable_do_not_track") {
+                    $preferences.enable_do_not_track = $true
+                }
+                else {
+                    $preferences | Add-Member -NotePropertyName "enable_do_not_track" -NotePropertyValue $true
+                }
+
+                $json = $preferences | ConvertTo-Json -Depth 100
+                $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+                [System.IO.File]::WriteAllText($preferencesPath, $json, $utf8NoBom)
+
+                Write-Host "Enabled Do Not Track for Chrome profile: $($profile.Name)"
+            }
+            catch {
+                Write-Warning "Could not update Do Not Track for $($profile.Name): $($_.Exception.Message)"
+            }
+        }
+    }
+}
+else {
+    Write-Warning "Chrome user-data directory was not found. Open Chrome once, close it, then rerun this script to set Do Not Track."
+}
+
 Write-Output "Chrome STIG security settings have been applied."
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+# ------------------------------------------------------------
+# Verification
+# ------------------------------------------------------------
+Write-Host "`nVerification:"
+Write-Host "SafeBrowsingProtectionLevel =" (Get-ItemPropertyValue -Path $chromePolicies -Name "SafeBrowsingProtectionLevel" -ErrorAction SilentlyContinue)
+
+if (Test-Path $chromeUserData) {
+    Get-ChildItem $chromeUserData -Directory -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -eq "Default" -or $_.Name -like "Profile *" } |
+        ForEach-Object {
+            $p = Join-Path $_.FullName "Preferences"
+            if (Test-Path $p) {
+                try {
+                    $pref = Get-Content $p -Raw | ConvertFrom-Json
+                    Write-Host "$($_.Name) enable_do_not_track =" $pref.enable_do_not_track
+                } catch {}
+            }
+        }
+}
