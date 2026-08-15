@@ -533,6 +533,7 @@ reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\RemovableStorageDevices\{53f56
 reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\RemovableStorageDevices\{53f56307-b6bf-11d0-94f2-00a0c91efb8b}" /v Deny_Execute /t REG_DWORD /d 1 /f
 reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\RemovableStorageDevices\{53f56308-b6bf-11d0-94f2-00a0c91efb8b}" /v Deny_Execute /t REG_DWORD /d 1 /f
 reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\EarlyLaunch" /v DriverLoadPolicy /t REG_DWORD /d 1 /f
+Disable-NetAdapterBinding -Name "*" -ComponentID ms_tcpip6
 
 # --- Additional hardening from Procmon screenshot analysis (memory management, IFEO,
 # RPC/DCOM, SRP/SAFER, SxS, Safe Mode firewall persistence, WMI, console host) ---
