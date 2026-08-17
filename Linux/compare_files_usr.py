@@ -3,6 +3,7 @@ import filecmp
 import subprocess
 import stat
 import re
+import shutil
 
 
 # ============================================================
@@ -12,8 +13,9 @@ import re
 REFERENCE_USR = "/mnt/hgfs/Downloads/PR1/usr/"
 LIVE_USR = "/usr"
 
+AUTO_INSTALL_DEBSUMS = True
 
-# Locations where unexpected files deserve extra attention
+
 HIGH_RISK_PATHS = (
     "/usr/bin/",
     "/usr/sbin/",
@@ -35,11 +37,8 @@ SCRIPT_EXTENSIONS = (
 
 LIBRARY_EXTENSIONS = (
     ".so",
-    ".dll",
 )
 
-
-# Suspicious content indicators
 SUSPICIOUS_PATTERNS = [
     (r"\bcurl\b", "contains curl"),
     (r"\bwget\b", "contains wget"),
@@ -59,119 +58,92 @@ SUSPICIOUS_PATTERNS = [
 
 
 # ============================================================
-# BASIC HELPERS
+# COMMAND HELPERS
 # ============================================================
 
-def safe_listdir(path):
-    """List directory contents, skipping symlinks."""
-    try:
-        return [
-            item
-            for item in os.listdir(path)
-            if not os.path.islink(os.path.join(path, item))
-        ]
-    except (PermissionError, FileNotFoundError, OSError):
-        return []
+def run_command(command, timeout=120):
 
-
-def run_command(command):
-    """Run a system command safely and return stdout."""
     try:
+
         result = subprocess.run(
             command,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
-            timeout=60
+            timeout=timeout
         )
 
-        return result.stdout.strip()
+        return (
+            result.returncode,
+            result.stdout.strip(),
+            result.stderr.strip()
+        )
 
-    except Exception:
-        return ""
+    except Exception as e:
+        return 1, "", str(e)
 
 
-def is_probably_text(path):
-    """Detect whether a file appears to contain text."""
+# ============================================================
+# DEBSUMS
+# ============================================================
 
-    try:
-        with open(path, "rb") as f:
-            data = f.read(8192)
+def ensure_debsums():
 
-        if b"\x00" in data:
-            return False
+    print()
+    print("=" * 80)
+    print("DEBSUMS CHECK")
+    print("=" * 80)
 
-        data.decode("utf-8")
+    existing = shutil.which("debsums")
 
+    if existing:
+        print(f"[OK] debsums found: {existing}")
         return True
 
-    except UnicodeDecodeError:
+    print("[!] debsums not installed.")
+
+    if not AUTO_INSTALL_DEBSUMS:
+        print("[!] Continuing without debsums.")
         return False
 
-    except (PermissionError, OSError):
+    if os.geteuid() != 0:
+        print("[!] Run script with sudo to install debsums.")
         return False
 
+    if shutil.which("apt-get") is None:
+        print("[!] apt-get unavailable.")
+        return False
 
-def read_text_safe(path, max_bytes=200000):
-    """Read a limited amount of a text file."""
+    print("[*] Installing debsums...")
 
-    try:
-        with open(
-            path,
-            "r",
-            encoding="utf-8",
-            errors="ignore"
-        ) as f:
-            return f.read(max_bytes)
+    code, stdout, stderr = run_command(
+        ["apt-get", "install", "-y", "debsums"],
+        timeout=300
+    )
 
-    except (PermissionError, OSError):
-        return ""
+    if code == 0 and shutil.which("debsums"):
+        print("[OK] debsums installed.")
+        return True
 
+    print("[!] debsums installation failed.")
+    print("[!] Continuing without it.")
 
-# ============================================================
-# PACKAGE OWNERSHIP
-# ============================================================
-
-def get_package_owner(path):
-    """
-    Determine which installed dpkg package owns the file.
-    """
-
-    output = run_command([
-        "dpkg-query",
-        "-S",
-        path
-    ])
-
-    if not output:
-        return None
-
-    first = output.splitlines()[0]
-
-    if ":" not in first:
-        return None
-
-    return first.split(":", 1)[0]
+    return False
 
 
-# ============================================================
-# PACKAGE CHECKSUMS
-# ============================================================
-
-def get_modified_package_files():
-    """
-    Use debsums to detect package files whose checksums changed.
-    """
+def get_modified_package_files(available):
 
     modified = set()
 
-    if not os.path.exists("/usr/bin/debsums"):
+    if not available:
         return modified
 
-    output = run_command([
-        "debsums",
-        "-c"
-    ])
+    print("[*] Running debsums...")
+
+    code, output, error = run_command(
+        ["debsums", "-c"],
+        timeout=600
+    )
 
     for line in output.splitlines():
 
@@ -182,7 +154,96 @@ def get_modified_package_files():
                 os.path.normpath(line)
             )
 
+    print(
+        f"[OK] debsums reported {len(modified)} changed package files."
+    )
+
     return modified
+
+
+# ============================================================
+# BASIC HELPERS
+# ============================================================
+
+def safe_listdir(path):
+
+    try:
+        return [
+            x
+            for x in os.listdir(path)
+            if not os.path.islink(
+                os.path.join(path, x)
+            )
+        ]
+
+    except (
+        PermissionError,
+        FileNotFoundError,
+        OSError
+    ):
+        return []
+
+
+def is_probably_text(path):
+
+    try:
+
+        with open(path, "rb") as f:
+            data = f.read(8192)
+
+        if b"\x00" in data:
+            return False
+
+        data.decode("utf-8")
+
+        return True
+
+    except (
+        UnicodeDecodeError,
+        PermissionError,
+        OSError
+    ):
+        return False
+
+
+def read_text_safe(path):
+
+    try:
+
+        with open(
+            path,
+            "r",
+            encoding="utf-8",
+            errors="ignore"
+        ) as f:
+
+            return f.read(200000)
+
+    except (PermissionError, OSError):
+        return ""
+
+
+# ============================================================
+# DPKG
+# ============================================================
+
+def get_package_owner(path):
+
+    code, output, _ = run_command([
+        "dpkg-query",
+        "-S",
+        path
+    ])
+
+    if code != 0 or not output:
+        return None
+
+    first = output.splitlines()[0]
+
+    if ":" not in first:
+        return None
+
+    return first.split(":", 1)[0]
 
 
 # ============================================================
@@ -197,17 +258,8 @@ def compare_reference(reference, live):
 
     def recurse(ref_dir, live_dir):
 
-        ref_entries = set(
-            safe_listdir(ref_dir)
-        )
-
-        live_entries = set(
-            safe_listdir(live_dir)
-        )
-
-        # ----------------------------------------------------
-        # Missing from live system
-        # ----------------------------------------------------
+        ref_entries = set(safe_listdir(ref_dir))
+        live_entries = set(safe_listdir(live_dir))
 
         for name in ref_entries - live_entries:
 
@@ -228,10 +280,6 @@ def compare_reference(reference, live):
                 )
             )
 
-        # ----------------------------------------------------
-        # New on live system
-        # ----------------------------------------------------
-
         for name in live_entries - ref_entries:
 
             live_path = os.path.join(
@@ -241,9 +289,7 @@ def compare_reference(reference, live):
 
             if os.path.isdir(live_path):
 
-                for root, dirs, files in os.walk(
-                    live_path
-                ):
+                for root, dirs, files in os.walk(live_path):
 
                     dirs[:] = [
                         d
@@ -267,10 +313,6 @@ def compare_reference(reference, live):
 
                 live_only.add(live_path)
 
-        # ----------------------------------------------------
-        # Common files
-        # ----------------------------------------------------
-
         for name in ref_entries & live_entries:
 
             ref_path = os.path.join(
@@ -288,10 +330,7 @@ def compare_reference(reference, live):
                 and os.path.isdir(live_path)
             ):
 
-                recurse(
-                    ref_path,
-                    live_path
-                )
+                recurse(ref_path, live_path)
 
             elif (
                 os.path.isfile(ref_path)
@@ -306,9 +345,7 @@ def compare_reference(reference, live):
                         shallow=False
                     ):
 
-                        changed.add(
-                            live_path
-                        )
+                        changed.add(live_path)
 
                 except (
                     PermissionError,
@@ -316,10 +353,7 @@ def compare_reference(reference, live):
                 ):
                     pass
 
-    recurse(
-        reference,
-        live
-    )
+    recurse(reference, live)
 
     return (
         live_only,
@@ -332,80 +366,54 @@ def compare_reference(reference, live):
 # FILE PROPERTIES
 # ============================================================
 
-def is_executable(path):
+def mode(path):
 
     try:
-
-        mode = os.stat(path).st_mode
-
-        return bool(
-            mode & (
-                stat.S_IXUSR |
-                stat.S_IXGRP |
-                stat.S_IXOTH
-            )
-        )
+        return os.stat(path).st_mode
 
     except OSError:
-        return False
+        return 0
+
+
+def is_executable(path):
+
+    return bool(
+        mode(path) & (
+            stat.S_IXUSR |
+            stat.S_IXGRP |
+            stat.S_IXOTH
+        )
+    )
 
 
 def has_suid(path):
 
-    try:
-
-        mode = os.stat(path).st_mode
-
-        return bool(
-            mode & stat.S_ISUID
-        )
-
-    except OSError:
-        return False
+    return bool(
+        mode(path) & stat.S_ISUID
+    )
 
 
 def has_sgid(path):
 
+    return bool(
+        mode(path) & stat.S_ISGID
+    )
+
+
+def is_elf(path):
+
     try:
 
-        mode = os.stat(path).st_mode
+        with open(path, "rb") as f:
+            return f.read(4) == b"\x7fELF"
 
-        return bool(
-            mode & stat.S_ISGID
-        )
-
-    except OSError:
+    except (PermissionError, OSError):
         return False
-
-
-def is_hidden(path):
-
-    name = os.path.basename(path)
-
-    return (
-        name.startswith(".")
-        and name not in (
-            ".",
-            ".."
-        )
-    )
-
-
-def is_high_risk_location(path):
-
-    path = os.path.normpath(path)
-
-    return any(
-        path.startswith(location)
-        for location in HIGH_RISK_PATHS
-    )
 
 
 def looks_like_script(path):
 
-    lower = path.lower()
-
-    if lower.endswith(
+    if path.lower().endswith(
         SCRIPT_EXTENSIONS
     ):
         return True
@@ -413,86 +421,71 @@ def looks_like_script(path):
     if not is_probably_text(path):
         return False
 
-    text = read_text_safe(
-        path,
-        512
+    text = read_text_safe(path)
+
+    return (
+        bool(text)
+        and text.splitlines()[0].startswith("#!")
     )
-
-    if not text:
-        return False
-
-    first_line = text.splitlines()[0]
-
-    return first_line.startswith("#!")
 
 
 def looks_like_library(path):
 
     lower = path.lower()
 
-    if ".so." in lower:
-        return True
-
-    return lower.endswith(
-        LIBRARY_EXTENSIONS
+    return (
+        lower.endswith(LIBRARY_EXTENSIONS)
+        or ".so." in lower
     )
 
 
-def is_elf(path):
-    """Check whether a file is a Linux ELF executable/library."""
+def high_risk_location(path):
 
-    try:
+    return any(
+        path.startswith(directory)
+        for directory in HIGH_RISK_PATHS
+    )
 
-        with open(path, "rb") as f:
-            header = f.read(4)
 
-        return header == b"\x7fELF"
+def hidden(path):
 
-    except (PermissionError, OSError):
-        return False
+    return os.path.basename(path).startswith(".")
 
 
 # ============================================================
-# CONTENT ANALYSIS
+# CONTENT
 # ============================================================
 
 def inspect_contents(path):
 
-    findings = []
-
     if not is_probably_text(path):
-        return findings
+        return []
 
     text = read_text_safe(path)
 
+    results = []
+
     for pattern, description in SUSPICIOUS_PATTERNS:
 
-        try:
+        if re.search(
+            pattern,
+            text,
+            re.IGNORECASE
+        ):
 
-            if re.search(
-                pattern,
-                text,
-                re.IGNORECASE
-            ):
+            results.append(description)
 
-                findings.append(
-                    description
-                )
-
-        except re.error:
-            continue
-
-    return findings
+    return results
 
 
 # ============================================================
-# SCORING
+# SCORE
 # ============================================================
 
 def score_file(
     path,
     live_only,
-    reference_changed,
+    changed,
     package_modified
 ):
 
@@ -501,163 +494,94 @@ def score_file(
 
     owner = get_package_owner(path)
 
-    # --------------------------------------------------------
-    # New file
-    # --------------------------------------------------------
-
     if path in live_only:
 
         score += 3
-
         reasons.append(
-            "not present in known-good /usr reference"
+            "not present in clean /usr reference"
         )
-
-    # --------------------------------------------------------
-    # Package ownership
-    # --------------------------------------------------------
 
     if owner is None:
 
         score += 3
-
         reasons.append(
-            "not owned by an installed dpkg package"
+            "not owned by dpkg package"
         )
 
-    # --------------------------------------------------------
-    # Changed reference
-    # --------------------------------------------------------
-
-    if path in reference_changed:
+    if path in changed:
 
         score += 2
-
         reasons.append(
-            "different from known-good /usr reference"
+            "different from clean reference"
         )
-
-    # --------------------------------------------------------
-    # Package checksum
-    # --------------------------------------------------------
 
     if path in package_modified:
 
         score += 4
-
         reasons.append(
-            "package checksum differs from installed package"
+            "package checksum changed"
         )
 
-    # --------------------------------------------------------
-    # Important location
-    # --------------------------------------------------------
-
-    if is_high_risk_location(path):
+    if high_risk_location(path):
 
         score += 1
-
         reasons.append(
-            "located in executable/library-sensitive /usr path"
+            "executable/library-sensitive location"
         )
-
-    # --------------------------------------------------------
-    # Executable
-    # --------------------------------------------------------
 
     if is_executable(path):
 
         score += 2
-
         reasons.append(
-            "file is executable"
+            "executable"
         )
-
-    # --------------------------------------------------------
-    # ELF binary
-    # --------------------------------------------------------
 
     if is_elf(path):
 
         score += 2
-
         reasons.append(
-            "ELF executable/library"
+            "ELF binary/library"
         )
-
-    # --------------------------------------------------------
-    # Script
-    # --------------------------------------------------------
 
     if looks_like_script(path):
 
         score += 1
-
         reasons.append(
-            "appears to be a script"
+            "script"
         )
-
-    # --------------------------------------------------------
-    # Library
-    # --------------------------------------------------------
 
     if looks_like_library(path):
 
         score += 1
-
         reasons.append(
-            "appears to be a shared library"
+            "shared library"
         )
-
-    # --------------------------------------------------------
-    # SUID
-    # --------------------------------------------------------
 
     if has_suid(path):
 
         score += 5
-
         reasons.append(
-            "SUID permission set"
+            "SUID permission"
         )
-
-    # --------------------------------------------------------
-    # SGID
-    # --------------------------------------------------------
 
     if has_sgid(path):
 
         score += 3
-
         reasons.append(
-            "SGID permission set"
+            "SGID permission"
         )
 
-    # --------------------------------------------------------
-    # Hidden
-    # --------------------------------------------------------
-
-    if is_hidden(path):
+    if hidden(path):
 
         score += 2
-
         reasons.append(
             "hidden file"
         )
 
-    # --------------------------------------------------------
-    # Suspicious commands
-    # --------------------------------------------------------
-
-    findings = inspect_contents(path)
-
-    for finding in findings:
+    for finding in inspect_contents(path):
 
         score += 2
-
-        reasons.append(
-            finding
-        )
+        reasons.append(finding)
 
     return {
         "path": path,
@@ -666,10 +590,6 @@ def score_file(
         "reasons": reasons
     }
 
-
-# ============================================================
-# SEVERITY
-# ============================================================
 
 def severity(score):
 
@@ -686,18 +606,15 @@ def severity(score):
 
 
 # ============================================================
-# SCAN /usr
+# SCAN
 # ============================================================
 
 def scan_usr():
 
     files = []
 
-    for root, dirs, filenames in os.walk(
-        LIVE_USR
-    ):
+    for root, dirs, filenames in os.walk(LIVE_USR):
 
-        # Do not follow symlinks
         dirs[:] = [
             d
             for d in dirs
@@ -713,10 +630,8 @@ def scan_usr():
                 filename
             )
 
-            if os.path.islink(path):
-                continue
-
-            files.append(path)
+            if not os.path.islink(path):
+                files.append(path)
 
     return files
 
@@ -729,54 +644,44 @@ print("=" * 80)
 print("IICS /usr INTEGRITY + SUSPICIOUS FILE SCANNER")
 print("=" * 80)
 
-print()
-print("Reference:")
-print(REFERENCE_USR)
 
-print()
-print("Live:")
-print(LIVE_USR)
+# 1. debsums
+available = ensure_debsums()
 
-print()
-print("Comparing /usr against reference...")
 
-live_only, reference_only, reference_changed = compare_reference(
+# 2. checksum verification
+package_modified = get_modified_package_files(
+    available
+)
+
+
+# 3. compare known-good reference
+print()
+print("[*] Comparing clean /usr reference...")
+
+live_only, reference_only, changed = compare_reference(
     REFERENCE_USR,
     LIVE_USR
 )
 
-print("Checking package checksums...")
 
-package_modified = get_modified_package_files()
+# 4. scan
+print("[*] Scanning live /usr...")
 
-if not os.path.exists("/usr/bin/debsums"):
-
-    print()
-    print("WARNING: debsums is not installed.")
-    print("Package checksum verification will be skipped.")
-
-print()
-print("Scanning live /usr...")
-
-live_files = scan_usr()
+files = scan_usr()
 
 results = []
 
+for path in files:
 
-# ============================================================
-# SCORE FILES
-# ============================================================
-
-for path in live_files:
-
-    result = score_file(
-        path,
-        live_only,
-        reference_changed,
-        package_modified
+    results.append(
+        score_file(
+            path,
+            live_only,
+            changed,
+            package_modified
+        )
     )
-
-    results.append(result)
 
 
 results.sort(
@@ -788,237 +693,7 @@ results.sort(
 
 
 # ============================================================
-# NEW FILES
-# ============================================================
-
-print()
-print("=" * 80)
-print("NEW FILES NOT PRESENT IN REFERENCE")
-print("=" * 80)
-
-for path in sorted(live_only):
-    print(path)
-
-
-# ============================================================
-# CHANGED FILES
-# ============================================================
-
-print()
-print("=" * 80)
-print("FILES DIFFERENT FROM REFERENCE")
-print("=" * 80)
-
-for path in sorted(reference_changed):
-    print(path)
-
-
-# ============================================================
-# MISSING FILES
-# ============================================================
-
-print()
-print("=" * 80)
-print("FILES MISSING FROM LIVE /usr")
-print("=" * 80)
-
-for path in sorted(reference_only):
-    print(path)
-
-
-# ============================================================
-# PACKAGE CHECKSUM DIFFERENCES
-# ============================================================
-
-print()
-print("=" * 80)
-print("PACKAGE CHECKSUM DIFFERENCES UNDER /usr")
-print("=" * 80)
-
-usr_package_modified = sorted(
-    path
-    for path in package_modified
-    if path.startswith("/usr/")
-)
-
-for path in usr_package_modified:
-    print(path)
-
-
-# ============================================================
-# UNOWNED EXECUTABLES
-# ============================================================
-
-print()
-print("=" * 80)
-print("UNOWNED EXECUTABLES")
-print("=" * 80)
-
-unowned_executables = []
-
-for result in results:
-
-    if (
-        result["owner"] is None
-        and is_executable(result["path"])
-    ):
-
-        unowned_executables.append(
-            result["path"]
-        )
-
-
-if not unowned_executables:
-
-    print("None")
-
-else:
-
-    for path in unowned_executables:
-        print(path)
-
-
-# ============================================================
-# UNOWNED ELF BINARIES
-# ============================================================
-
-print()
-print("=" * 80)
-print("UNOWNED ELF BINARIES / LIBRARIES")
-print("=" * 80)
-
-unowned_elf = []
-
-for result in results:
-
-    if (
-        result["owner"] is None
-        and is_elf(result["path"])
-    ):
-
-        unowned_elf.append(
-            result["path"]
-        )
-
-
-if not unowned_elf:
-
-    print("None")
-
-else:
-
-    for path in unowned_elf:
-        print(path)
-
-
-# ============================================================
-# SUID / SGID
-# ============================================================
-
-print()
-print("=" * 80)
-print("SUID / SGID FILES")
-print("=" * 80)
-
-privileged_files = []
-
-for result in results:
-
-    path = result["path"]
-
-    if (
-        has_suid(path)
-        or has_sgid(path)
-    ):
-
-        privileged_files.append(
-            result
-        )
-
-
-for result in privileged_files:
-
-    path = result["path"]
-
-    flags = []
-
-    if has_suid(path):
-        flags.append("SUID")
-
-    if has_sgid(path):
-        flags.append("SGID")
-
-    owner = (
-        result["owner"]
-        if result["owner"]
-        else "UNOWNED"
-    )
-
-    print(
-        f"{path} [{','.join(flags)}] [{owner}]"
-    )
-
-
-# ============================================================
-# SUSPICIOUS FILES
-# ============================================================
-
-print()
-print("=" * 80)
-print("HIGH PRIORITY / SUSPICIOUS FILES")
-print("=" * 80)
-
-interesting = [
-    result
-    for result in results
-    if result["score"] >= 5
-]
-
-
-if not interesting:
-
-    print()
-    print(
-        "No files reached the MEDIUM suspicion threshold."
-    )
-
-
-for result in interesting:
-
-    print()
-
-    print(
-        f"[{severity(result['score'])}] "
-        f"{result['path']}"
-    )
-
-    print(
-        f"Score: {result['score']}"
-    )
-
-    if result["owner"]:
-
-        print(
-            f"Package: {result['owner']}"
-        )
-
-    else:
-
-        print(
-            "Package: UNOWNED"
-        )
-
-    print("Reasons:")
-
-    for reason in result["reasons"]:
-
-        print(
-            f"  + {reason}"
-        )
-
-
-# ============================================================
-# TOP FILES
+# TOP RESULTS
 # ============================================================
 
 print()
@@ -1027,18 +702,14 @@ print("TOP FILES TO INVESTIGATE FIRST")
 print("=" * 80)
 
 top = [
-    result
-    for result in results
-    if result["score"] >= 8
+    r
+    for r in results
+    if r["score"] >= 8
 ]
-
 
 if not top:
 
-    print()
-    print(
-        "No HIGH or CRITICAL files detected."
-    )
+    print("No HIGH or CRITICAL files detected.")
 
 else:
 
@@ -1055,101 +726,110 @@ else:
             f"Score: {result['score']}"
         )
 
-        if result["owner"]:
-
-            print(
-                f"Package: {result['owner']}"
-            )
-
-        else:
-
-            print(
-                "Package: UNOWNED"
-            )
+        print(
+            f"Package: "
+            f"{result['owner'] or 'UNOWNED'}"
+        )
 
         for reason in result["reasons"]:
 
             print(
-                f"    + {reason}"
+                f"  + {reason}"
             )
+
+
+# ============================================================
+# SPECIAL /usr RESULTS
+# ============================================================
+
+print()
+print("=" * 80)
+print("UNOWNED EXECUTABLES")
+print("=" * 80)
+
+for result in results:
+
+    if (
+        result["owner"] is None
+        and is_executable(result["path"])
+    ):
+
+        print(result["path"])
+
+
+print()
+print("=" * 80)
+print("UNOWNED ELF BINARIES / LIBRARIES")
+print("=" * 80)
+
+for result in results:
+
+    if (
+        result["owner"] is None
+        and is_elf(result["path"])
+    ):
+
+        print(result["path"])
+
+
+print()
+print("=" * 80)
+print("SUID / SGID FILES")
+print("=" * 80)
+
+for result in results:
+
+    path = result["path"]
+
+    if has_suid(path) or has_sgid(path):
+
+        flags = []
+
+        if has_suid(path):
+            flags.append("SUID")
+
+        if has_sgid(path):
+            flags.append("SGID")
+
+        print(
+            f"{path} "
+            f"[{','.join(flags)}] "
+            f"[{result['owner'] or 'UNOWNED'}]"
+        )
 
 
 # ============================================================
 # SUMMARY
 # ============================================================
 
-critical_count = sum(
-    1
-    for result in results
-    if severity(result["score"]) == "CRITICAL"
-)
-
-high_count = sum(
-    1
-    for result in results
-    if severity(result["score"]) == "HIGH"
-)
-
-medium_count = sum(
-    1
-    for result in results
-    if severity(result["score"]) == "MEDIUM"
-)
-
-
 print()
 print("=" * 80)
 print("SUMMARY")
 print("=" * 80)
 
+print(f"Files scanned:                  {len(files)}")
+print(f"New vs reference:              {len(live_only)}")
+print(f"Changed vs reference:          {len(changed)}")
+print(f"Missing vs reference:          {len(reference_only)}")
+
 print(
-    f"Total /usr files scanned:          {len(live_files)}"
+    "Changed package files:        "
+    f"{len([p for p in package_modified if p.startswith('/usr/')])}"
 )
 
 print(
-    f"New files vs reference:            {len(live_only)}"
+    f"CRITICAL findings:             "
+    f"{sum(1 for r in results if severity(r['score']) == 'CRITICAL')}"
 )
 
 print(
-    f"Changed vs reference:              {len(reference_changed)}"
+    f"HIGH findings:                 "
+    f"{sum(1 for r in results if severity(r['score']) == 'HIGH')}"
 )
 
 print(
-    f"Missing vs reference:              {len(reference_only)}"
+    f"MEDIUM findings:               "
+    f"{sum(1 for r in results if severity(r['score']) == 'MEDIUM')}"
 )
 
-print(
-    f"Package checksum differences:      {len(usr_package_modified)}"
-)
-
-print(
-    f"Unowned executables:               {len(unowned_executables)}"
-)
-
-print(
-    f"Unowned ELF binaries/libraries:    {len(unowned_elf)}"
-)
-
-print(
-    f"SUID/SGID files:                   {len(privileged_files)}"
-)
-
-print()
-
-print(
-    f"CRITICAL findings:                 {critical_count}"
-)
-
-print(
-    f"HIGH findings:                     {high_count}"
-)
-
-print(
-    f"MEDIUM findings:                   {medium_count}"
-)
-
-print()
-print("=" * 80)
-print("Review CRITICAL and HIGH findings first.")
-print("A suspicious rating does NOT automatically mean malware.")
 print("=" * 80)
