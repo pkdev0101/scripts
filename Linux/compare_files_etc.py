@@ -4,6 +4,7 @@ import mimetypes
 import subprocess
 import stat
 import re
+import shutil
 
 
 # ============================================================
@@ -13,7 +14,10 @@ import re
 REFERENCE_ETC = "/mnt/hgfs/Downloads/PR1/etc/"
 LIVE_ETC = "/etc"
 
-# Directories/files that deserve extra attention
+# Set False if you DO NOT want the script installing packages
+AUTO_INSTALL_DEBSUMS = True
+
+
 HIGH_RISK_PATHS = (
     "/etc/cron.d/",
     "/etc/cron.daily/",
@@ -53,8 +57,6 @@ SCRIPT_EXTENSIONS = (
     ".php",
 )
 
-# Patterns that are interesting when found in unexpected /etc files.
-# These are indicators, not proof of malicious behavior.
 SUSPICIOUS_PATTERNS = [
     (r"\bcurl\b", "contains curl"),
     (r"\bwget\b", "contains wget"),
@@ -76,11 +78,85 @@ SUSPICIOUS_PATTERNS = [
 
 
 # ============================================================
-# BASIC HELPERS
+# COMMAND HELPERS
+# ============================================================
+
+def run_command(command, timeout=120):
+    try:
+        result = subprocess.run(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=timeout
+        )
+
+        return result.returncode, result.stdout.strip(), result.stderr.strip()
+
+    except Exception as e:
+        return 1, "", str(e)
+
+
+# ============================================================
+# DEBSUMS SETUP
+# ============================================================
+
+def ensure_debsums():
+
+    print()
+    print("=" * 80)
+    print("DEBSUMS CHECK")
+    print("=" * 80)
+
+    existing = shutil.which("debsums")
+
+    if existing:
+        print(f"[OK] debsums found: {existing}")
+        return True
+
+    print("[!] debsums is not currently installed.")
+
+    if not AUTO_INSTALL_DEBSUMS:
+        print("[!] Automatic installation disabled.")
+        print("[!] Continuing without debsums.")
+        return False
+
+    if os.geteuid() != 0:
+        print("[!] Script is not running as root.")
+        print("[!] Cannot automatically install debsums.")
+        print("[!] Run with sudo or install debsums manually.")
+        return False
+
+    if shutil.which("apt-get") is None:
+        print("[!] apt-get was not found.")
+        print("[!] This may not be a Debian/Ubuntu/Mint system.")
+        return False
+
+    print("[*] Attempting to install debsums...")
+
+    code, stdout, stderr = run_command(
+        ["apt-get", "install", "-y", "debsums"],
+        timeout=300
+    )
+
+    if code == 0 and shutil.which("debsums"):
+        print("[OK] debsums installed successfully.")
+        return True
+
+    print("[!] Could not install debsums.")
+
+    if stderr:
+        print(stderr)
+
+    print("[!] Scanner will continue WITHOUT debsums.")
+    return False
+
+
+# ============================================================
+# BASIC FILE HELPERS
 # ============================================================
 
 def safe_listdir(path):
-    """Return directory entries while skipping symlinks."""
     try:
         return [
             item
@@ -91,65 +167,36 @@ def safe_listdir(path):
         return []
 
 
-def run_command(command):
-    """Run a system command and return stdout."""
-    try:
-        result = subprocess.run(
-            command,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            timeout=30
-        )
+def is_probably_text(path):
 
-        return result.stdout.strip()
-
-    except Exception:
-        return ""
-
-
-def is_probably_text(file_path):
-    """
-    Detect text files.
-
-    MIME types are unreliable for /etc because many configuration
-    files have no extension, so also inspect the first few KB.
-    """
-
-    mime, _ = mimetypes.guess_type(file_path)
+    mime, _ = mimetypes.guess_type(path)
 
     if mime and mime.startswith("text"):
         return True
 
     try:
-        with open(file_path, "rb") as f:
+        with open(path, "rb") as f:
             data = f.read(8192)
 
         if b"\x00" in data:
             return False
 
         data.decode("utf-8")
-
         return True
 
-    except UnicodeDecodeError:
-        return False
-
-    except (PermissionError, OSError):
+    except (UnicodeDecodeError, PermissionError, OSError):
         return False
 
 
-def read_text_safe(file_path, max_bytes=200000):
-    """Read a text file without letting huge files overwhelm the scan."""
+def read_text_safe(path, max_bytes=200000):
 
     try:
         with open(
-            file_path,
+            path,
             "r",
             encoding="utf-8",
             errors="ignore"
         ) as f:
-
             return f.read(max_bytes)
 
     except (PermissionError, OSError):
@@ -160,18 +207,15 @@ def read_text_safe(file_path, max_bytes=200000):
 # PACKAGE OWNERSHIP
 # ============================================================
 
-def get_package_owner(file_path):
-    """
-    Ask dpkg which installed package owns a file.
-    """
+def get_package_owner(path):
 
-    output = run_command([
+    code, output, _ = run_command([
         "dpkg-query",
         "-S",
-        file_path
+        path
     ])
 
-    if not output:
+    if code != 0 or not output:
         return None
 
     first = output.splitlines()[0]
@@ -183,20 +227,25 @@ def get_package_owner(file_path):
 
 
 # ============================================================
-# DEBSUMS
+# DEBSUMS SCAN
 # ============================================================
 
-def get_modified_package_files():
+def get_modified_package_files(debsums_available):
 
     modified = set()
 
-    if not os.path.exists("/usr/bin/debsums"):
+    if not debsums_available:
         return modified
 
-    output = run_command([
-        "debsums",
-        "-ca"
-    ])
+    print()
+    print("[*] Running debsums against installed packages...")
+
+    # -a = include configuration files
+    # -c = only report changed files
+    code, output, error = run_command(
+        ["debsums", "-ca"],
+        timeout=600
+    )
 
     for line in output.splitlines():
 
@@ -206,6 +255,10 @@ def get_modified_package_files():
             modified.add(
                 os.path.normpath(line)
             )
+
+    print(
+        f"[OK] debsums reported {len(modified)} changed package files."
+    )
 
     return modified
 
@@ -222,24 +275,12 @@ def compare_reference(reference, live):
 
     def recurse(ref_dir, live_dir):
 
-        ref_entries = set(
-            safe_listdir(ref_dir)
-        )
-
-        live_entries = set(
-            safe_listdir(live_dir)
-        )
-
-        # ----------------------------------------
-        # only reference
-        # ----------------------------------------
+        ref_entries = set(safe_listdir(ref_dir))
+        live_entries = set(safe_listdir(live_dir))
 
         for name in ref_entries - live_entries:
 
-            ref_path = os.path.join(
-                ref_dir,
-                name
-            )
+            ref_path = os.path.join(ref_dir, name)
 
             relative = os.path.relpath(
                 ref_path,
@@ -253,10 +294,6 @@ def compare_reference(reference, live):
                 )
             )
 
-        # ----------------------------------------
-        # only live
-        # ----------------------------------------
-
         for name in live_entries - ref_entries:
 
             live_path = os.path.join(
@@ -264,15 +301,13 @@ def compare_reference(reference, live):
                 name
             )
 
-            # If it is a directory, capture files inside it.
             if os.path.isdir(live_path):
 
-                for root, dirs, files in os.walk(
-                    live_path
-                ):
+                for root, dirs, files in os.walk(live_path):
 
                     dirs[:] = [
-                        d for d in dirs
+                        d
+                        for d in dirs
                         if not os.path.islink(
                             os.path.join(root, d)
                         )
@@ -289,88 +324,53 @@ def compare_reference(reference, live):
                             live_only.add(path)
 
             else:
-
                 live_only.add(live_path)
-
-        # ----------------------------------------
-        # common
-        # ----------------------------------------
 
         for name in ref_entries & live_entries:
 
-            ref_path = os.path.join(
-                ref_dir,
-                name
-            )
-
-            live_path = os.path.join(
-                live_dir,
-                name
-            )
+            ref_path = os.path.join(ref_dir, name)
+            live_path = os.path.join(live_dir, name)
 
             if (
                 os.path.isdir(ref_path)
-                and
-                os.path.isdir(live_path)
+                and os.path.isdir(live_path)
             ):
-
-                recurse(
-                    ref_path,
-                    live_path
-                )
+                recurse(ref_path, live_path)
 
             elif (
                 os.path.isfile(ref_path)
-                and
-                os.path.isfile(live_path)
+                and os.path.isfile(live_path)
             ):
-
                 try:
-
                     if not filecmp.cmp(
                         ref_path,
                         live_path,
                         shallow=False
                     ):
+                        changed.add(live_path)
 
-                        changed.add(
-                            live_path
-                        )
-
-                except (
-                    PermissionError,
-                    OSError
-                ):
+                except (PermissionError, OSError):
                     pass
 
-    recurse(
-        reference,
-        live
-    )
+    recurse(reference, live)
 
-    return (
-        live_only,
-        reference_only,
-        changed
-    )
+    return live_only, reference_only, changed
 
 
 # ============================================================
-# FILE PROPERTIES
+# FILE CHARACTERISTICS
 # ============================================================
 
 def is_executable(path):
 
     try:
-
         mode = os.stat(path).st_mode
 
         return bool(
-            mode
-            & (
-                stat.S_IXUSR
-                | stat.S_IXGRP
-                | stat.S_IXOTH
+            mode & (
+                stat.S_IXUSR |
+                stat.S_IXGRP |
+                stat.S_IXOTH
             )
         )
 
@@ -382,13 +382,7 @@ def is_hidden_file(path):
 
     name = os.path.basename(path)
 
-    return (
-        name.startswith(".")
-        and name not in (
-            ".",
-            ".."
-        )
-    )
+    return name.startswith(".") and name not in (".", "..")
 
 
 def is_high_risk_location(path):
@@ -406,34 +400,22 @@ def is_high_risk_location(path):
 
 def looks_like_script(path):
 
-    lower = path.lower()
-
-    if lower.endswith(
-        SCRIPT_EXTENSIONS
-    ):
+    if path.lower().endswith(SCRIPT_EXTENSIONS):
         return True
 
     if not is_probably_text(path):
         return False
 
-    text = read_text_safe(
-        path,
-        512
-    )
+    text = read_text_safe(path, 512)
 
-    first_line = (
-        text.splitlines()[0]
-        if text
-        else ""
-    )
+    if not text:
+        return False
 
-    return first_line.startswith(
-        "#!"
-    )
+    return text.splitlines()[0].startswith("#!")
 
 
 # ============================================================
-# CONTENT ANALYSIS
+# CONTENT INSPECTION
 # ============================================================
 
 def inspect_contents(path):
@@ -448,25 +430,21 @@ def inspect_contents(path):
     for pattern, description in SUSPICIOUS_PATTERNS:
 
         try:
-
             if re.search(
                 pattern,
                 text,
                 re.IGNORECASE
             ):
-
-                findings.append(
-                    description
-                )
+                findings.append(description)
 
         except re.error:
-            continue
+            pass
 
     return findings
 
 
 # ============================================================
-# SUSPICION SCORING
+# SCORING
 # ============================================================
 
 def score_file(
@@ -481,126 +459,60 @@ def score_file(
 
     owner = get_package_owner(path)
 
-    # -------------------------------------------
-    # Not in reference
-    # -------------------------------------------
-
     if path in live_only:
-
         score += 3
-
         reasons.append(
             "not present in known-good /etc reference"
         )
 
-    # -------------------------------------------
-    # No package ownership
-    # -------------------------------------------
-
     if owner is None:
-
         score += 2
-
         reasons.append(
             "not owned by an installed dpkg package"
         )
 
-    # -------------------------------------------
-    # Reference changed
-    # -------------------------------------------
-
     if path in reference_changed:
-
         score += 2
-
         reasons.append(
             "different from known-good reference"
         )
 
-    # -------------------------------------------
-    # Package verification failed
-    # -------------------------------------------
-
     if path in package_modified:
-
         score += 3
-
         reasons.append(
             "different from packaged checksum"
         )
 
-    # -------------------------------------------
-    # Security-sensitive location
-    # -------------------------------------------
-
     if is_high_risk_location(path):
-
         score += 2
-
         reasons.append(
             "security/persistence-sensitive location"
         )
 
-    # -------------------------------------------
-    # Executable
-    # -------------------------------------------
-
     if is_executable(path):
-
         score += 2
-
         reasons.append(
             "file is executable"
         )
 
-    # -------------------------------------------
-    # Script
-    # -------------------------------------------
-
     if looks_like_script(path):
-
         score += 1
-
         reasons.append(
             "appears to be a script"
         )
 
-    # -------------------------------------------
-    # Hidden file
-    # -------------------------------------------
-
     if is_hidden_file(path):
-
         score += 2
-
         reasons.append(
             "hidden file"
         )
 
-    # -------------------------------------------
-    # Content inspection
-    # -------------------------------------------
-
-    content_findings = inspect_contents(
-        path
-    )
-
-    for finding in content_findings:
-
+    for finding in inspect_contents(path):
         score += 2
-
-        reasons.append(
-            finding
-        )
-
-    # -------------------------------------------
-    # Exceptionally sensitive files
-    # -------------------------------------------
+        reasons.append(finding)
 
     if path == "/etc/ld.so.preload":
-
         score += 5
-
         reasons.append(
             "ld.so.preload can load libraries into processes"
         )
@@ -612,10 +524,6 @@ def score_file(
         "reasons": reasons
     }
 
-
-# ============================================================
-# SEVERITY
-# ============================================================
 
 def severity(score):
 
@@ -632,16 +540,14 @@ def severity(score):
 
 
 # ============================================================
-# SCAN LIVE /etc
+# SCAN
 # ============================================================
 
 def scan_etc():
 
     files = []
 
-    for root, dirs, filenames in os.walk(
-        LIVE_ETC
-    ):
+    for root, dirs, filenames in os.walk(LIVE_ETC):
 
         dirs[:] = [
             d
@@ -658,10 +564,8 @@ def scan_etc():
                 filename
             )
 
-            if os.path.islink(path):
-                continue
-
-            files.append(path)
+            if not os.path.islink(path):
+                files.append(path)
 
     return files
 
@@ -674,65 +578,46 @@ print("=" * 80)
 print("IICS /etc INTEGRITY + SUSPICIOUS FILE SCANNER")
 print("=" * 80)
 
-print()
-print("Reference:")
-print(REFERENCE_ETC)
 
-print()
-print("Live:")
-print(LIVE_ETC)
+# STEP 1 — debsums
+debsums_available = ensure_debsums()
 
+
+# STEP 2 — run debsums
+package_modified = get_modified_package_files(
+    debsums_available
+)
+
+
+# STEP 3 — reference comparison
 print()
-print("Comparing reference filesystem...")
+print("[*] Comparing clean reference against live /etc...")
 
 live_only, reference_only, reference_changed = compare_reference(
     REFERENCE_ETC,
     LIVE_ETC
 )
 
-print("Checking package checksums...")
 
-package_modified = get_modified_package_files()
-
-if not os.path.exists("/usr/bin/debsums"):
-
-    print()
-    print(
-        "WARNING: debsums is not installed."
-    )
-
-    print(
-        "Package checksum verification will be skipped."
-    )
-
-print()
-print("Scanning live /etc...")
+# STEP 4 — scan /etc
+print("[*] Scanning all live /etc files...")
 
 live_files = scan_etc()
 
 results = []
 
+for path in live_files:
 
-# ============================================================
-# SCORE FILES
-# ============================================================
-
-for index, path in enumerate(
-    live_files,
-    start=1
-):
-
-    result = score_file(
-        path,
-        live_only,
-        reference_changed,
-        package_modified
+    results.append(
+        score_file(
+            path,
+            live_only,
+            reference_changed,
+            package_modified
+        )
     )
 
-    results.append(result)
 
-
-# highest score first
 results.sort(
     key=lambda x: (
         -x["score"],
@@ -742,129 +627,7 @@ results.sort(
 
 
 # ============================================================
-# REPORT 1
-# ============================================================
-
-print()
-print("=" * 80)
-print("NEW FILES NOT PRESENT IN REFERENCE")
-print("=" * 80)
-
-for path in sorted(live_only):
-
-    print(path)
-
-
-# ============================================================
-# REPORT 2
-# ============================================================
-
-print()
-print("=" * 80)
-print("FILES DIFFERENT FROM REFERENCE")
-print("=" * 80)
-
-for path in sorted(reference_changed):
-
-    print(path)
-
-
-# ============================================================
-# REPORT 3
-# ============================================================
-
-print()
-print("=" * 80)
-print("FILES MISSING FROM LIVE /etc")
-print("=" * 80)
-
-for path in sorted(reference_only):
-
-    print(path)
-
-
-# ============================================================
-# REPORT 4
-# ============================================================
-
-print()
-print("=" * 80)
-print("PACKAGE CHECKSUM DIFFERENCES")
-print("=" * 80)
-
-etc_package_modified = sorted(
-    path
-    for path in package_modified
-    if path.startswith("/etc/")
-)
-
-for path in etc_package_modified:
-
-    print(path)
-
-
-# ============================================================
-# PRIORITY REPORT
-# ============================================================
-
-print()
-print("=" * 80)
-print("HIGH PRIORITY / SUSPICIOUS FILES")
-print("=" * 80)
-
-interesting = [
-    result
-    for result in results
-    if result["score"] >= 4
-]
-
-if not interesting:
-
-    print()
-    print(
-        "No files reached the MEDIUM suspicion threshold."
-    )
-
-
-for result in interesting:
-
-    level = severity(
-        result["score"]
-    )
-
-    print()
-    print(
-        f"[{level}] "
-        f"{result['path']}"
-    )
-
-    print(
-        f"Score: {result['score']}"
-    )
-
-    if result["owner"]:
-
-        print(
-            f"Package: {result['owner']}"
-        )
-
-    else:
-
-        print(
-            "Package: UNOWNED"
-        )
-
-    print("Reasons:")
-
-    for reason in result["reasons"]:
-
-        print(
-            f"  + {reason}"
-        )
-
-
-# ============================================================
-# CRITICAL / HIGH ONLY
+# PRIORITY RESULTS
 # ============================================================
 
 print()
@@ -879,18 +642,13 @@ top = [
 ]
 
 if not top:
-
-    print()
-    print(
-        "No HIGH or CRITICAL files detected."
-    )
+    print("No HIGH or CRITICAL files detected.")
 
 else:
 
     for result in top:
 
         print()
-
         print(
             f"[{severity(result['score'])}] "
             f"{result['path']}"
@@ -900,80 +658,70 @@ else:
             f"Score: {result['score']}"
         )
 
-        for reason in result["reasons"]:
+        print(
+            f"Package: "
+            f"{result['owner'] or 'UNOWNED'}"
+        )
 
-            print(
-                f"    {reason}"
-            )
+        for reason in result["reasons"]:
+            print(f"  + {reason}")
+
+
+# ============================================================
+# MEDIUM+
+# ============================================================
+
+print()
+print("=" * 80)
+print("ALL MEDIUM / HIGH / CRITICAL FINDINGS")
+print("=" * 80)
+
+for result in results:
+
+    if result["score"] >= 4:
+
+        print()
+        print(
+            f"[{severity(result['score'])}] "
+            f"{result['path']}"
+        )
+
+        for reason in result["reasons"]:
+            print(f"  + {reason}")
 
 
 # ============================================================
 # SUMMARY
 # ============================================================
 
-critical_count = sum(
-    1
-    for r in results
-    if severity(r["score"]) == "CRITICAL"
-)
-
-high_count = sum(
-    1
-    for r in results
-    if severity(r["score"]) == "HIGH"
-)
-
-medium_count = sum(
-    1
-    for r in results
-    if severity(r["score"]) == "MEDIUM"
-)
-
 print()
 print("=" * 80)
 print("SUMMARY")
 print("=" * 80)
 
+print(f"Files scanned:                  {len(live_files)}")
+print(f"New vs reference:              {len(live_only)}")
+print(f"Changed vs reference:          {len(reference_changed)}")
+print(f"Missing vs reference:          {len(reference_only)}")
+
 print(
-    f"Total /etc files scanned:        {len(live_files)}"
+    "Changed package files:        "
+    f"{len([p for p in package_modified if p.startswith('/etc/')])}"
 )
 
 print(
-    f"New files vs reference:          {len(live_only)}"
+    f"CRITICAL findings:             "
+    f"{sum(1 for r in results if severity(r['score']) == 'CRITICAL')}"
 )
 
 print(
-    f"Changed vs reference:            {len(reference_changed)}"
+    f"HIGH findings:                 "
+    f"{sum(1 for r in results if severity(r['score']) == 'HIGH')}"
 )
 
 print(
-    f"Missing vs reference:            {len(reference_only)}"
+    f"MEDIUM findings:               "
+    f"{sum(1 for r in results if severity(r['score']) == 'MEDIUM')}"
 )
 
-print(
-    f"Package checksum differences:    {len(etc_package_modified)}"
-)
-
-print()
-
-print(
-    f"CRITICAL findings:               {critical_count}"
-)
-
-print(
-    f"HIGH findings:                   {high_count}"
-)
-
-print(
-    f"MEDIUM findings:                 {medium_count}"
-)
-
-print()
-print("=" * 80)
-print(
-    "Review CRITICAL/HIGH findings before MEDIUM findings."
-)
-print(
-    "A suspicious rating does NOT automatically mean the file is malicious."
-)
 print("=" * 80)
