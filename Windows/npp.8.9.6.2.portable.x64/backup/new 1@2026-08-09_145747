@@ -1,0 +1,43 @@
+Windows:
+
+1. Steg: 
+	Add to checklist to look for streams
+2. User management
+	Update script to delete 
+	C:/users/<username> folders for removed users/
+3. Finding bad files
+	Update script to scan all user folders for new files. this should already be covered. 
+	Need to see why you did not find the huh.gif. 
+	
+	!!Explain how this got missed!!
+	
+4. Update chrome script to include 
+	"Do not track..."
+
+Linux:
+
+5.User management
+	1.	Update script to delete 
+		/home/<username> folders for removed users/
+	2. Add this to your ssh script itself
+		Other than main user. for all other users
+			1. Delete the .ssh key and .ssh folders 
+			2. Rengenerate new public keys and set proper permissions
+	3. audit for hidden files in /home folder 
+		1. keep it upto a max 2 folders deep. otherwise it will give lots of files. 
+	4. Ensure all /home folders have right owner and permissions
+	5. pwhistory 
+
+6. /etc/sudoers.d 
+	check there are any new files, typically this should be only README. 
+	check README  content and its permissions
+	
+7. Add to checklist to scan for security vuln
+   1. review .bashrc and /etc/profile
+  
+8. 
+	/etc/sysctl.conf.d/ - check folder name (i don't remember exact name)
+	/etc/pam.conf.d/  - (i don't remember exact name)
+	/etc/systemd.journal.conf.d/  (i don't remember exact name)
+	/etc/sshd.conf.d  (i don't remember exact name)
+	
