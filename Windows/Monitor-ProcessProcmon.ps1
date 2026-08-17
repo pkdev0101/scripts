@@ -1,7 +1,8 @@
 #Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-    Captures a Process Monitor (Procmon) trace scoped to one or more PIDs and exports it to CSV.
+    Captures a Process Monitor (Procmon) trace scoped to one or more PIDs, exports it to CSV, and
+    lists every registry location the PID(s) touched.
 
 .DESCRIPTION
     Drives Sysinternals Procmon from the command line to record file/registry/process/network
@@ -9,6 +10,10 @@
     saves it as CSV. Procmon has no CLI switch to filter by PID at capture time (that requires
     a GUI-built .pmc filter file), so this captures everything to a backing file and filters
     on export instead - simpler and no binary .pmc file to maintain.
+
+    Also writes a "_registry.txt" file alongside the CSV: every unique key/value path touched by
+    a Reg* operation (RegOpenKey, RegSetValue, RegQueryValue, ...) for the target PID(s), one per
+    line, sorted.
 
     Two capture modes:
       - Fixed duration: pass -DurationSeconds, Procmon stops itself after N seconds (/Runtime).
@@ -39,7 +44,8 @@
 
 .EXAMPLE
     .\Monitor-ProcessProcmon.ps1 -ProcessId 4821 -DurationSeconds 60
-    Traces PID 4821 for 60 seconds, writes a filtered CSV to .\ProcmonCaptures.
+    Traces PID 4821 for 60 seconds, writes a filtered CSV and a registry-locations .txt to
+    .\ProcmonCaptures.
 
 .EXAMPLE
     .\Monitor-ProcessProcmon.ps1 -ProcessId 4821,5010 -KeepIntermediateFiles
@@ -58,6 +64,7 @@ param(
     [int[]] $ProcessId,
 
     [int]    $DurationSeconds = 0,
+    [Alias('Path')]
     [string] $OutputDir       = (Join-Path $PSScriptRoot 'ProcmonCaptures'),
     [string] $ProcmonPath,
     [switch] $KeepIntermediateFiles,
@@ -96,7 +103,7 @@ foreach ($id in $ProcessId) {
     $p = Get-Process -Id $id -ErrorAction SilentlyContinue
     if ($p) {
         $running += $id
-        Log "Target PID $id -> $($p.ProcessName)" Green
+        Log "Target PID $id is running" Green
     } elseif (-not $Force) {
         throw "PID $id is not currently running. Pass -Force to capture anyway (e.g. it's about to be started)."
     } else {
@@ -113,6 +120,7 @@ $tag    = ($ProcessId -join '_')
 $pml    = Join-Path $OutputDir "procmon_pid${tag}_$stamp.pml"
 $csvAll = Join-Path $OutputDir "procmon_pid${tag}_${stamp}_all.csv"
 $csvOut = Join-Path $OutputDir "procmon_pid${tag}_$stamp.csv"
+$regOut = Join-Path $OutputDir "procmon_pid${tag}_${stamp}_registry.txt"
 
 # ---------------------------------------------------------------------------
 # Capture
@@ -154,21 +162,56 @@ if (-not (Test-Path $csvAll)) { throw "Expected export '$csvAll' was not created
 # Filter to target PID(s)
 # ---------------------------------------------------------------------------
 Log 'Filtering export to target PID(s)...' Cyan
-$rows = Import-Csv $csvAll
+
+# Module-qualified so a shadowing function/alias for Import-Csv/Export-Csv/Out-File anywhere on
+# $env:PSModulePath or in the caller's profile (common on locked-down servers) can't intercept
+# these calls and silently reject parameters (e.g. -Path) the real cmdlet accepts fine.
+$rows = Microsoft.PowerShell.Utility\Import-Csv $csvAll
 if ($rows.Count -eq 0) {
     Log 'Export is empty - nothing captured.' Yellow
 } else {
-    $pidCol = ($rows[0].PSObject.Properties.Name | Where-Object { $_ -match '^PID$' } | Select-Object -First 1)
-    if (-not $pidCol) { throw "Could not find a PID column in '$csvAll'. Columns present: $($rows[0].PSObject.Properties.Name -join ', ')" }
+    try {
+        $pidCol = ($rows[0].PSObject.Properties.Name | Where-Object { $_ -match '^PID$' } | Select-Object -First 1)
+        if (-not $pidCol) { throw "Could not find a PID column in '$csvAll'. Columns present: $($rows[0].PSObject.Properties.Name -join ', ')" }
 
-    # Process Name is dropped - it's already implied by the PID we filtered on, and it's the
-    # column Procmon repeats on every single row.
-    $nameCol = ($rows[0].PSObject.Properties.Name | Where-Object { $_ -match '^Process Name$' } | Select-Object -First 1)
+        # Process Name is stripped everywhere, not just the filtered output - it's already implied
+        # by the PID we filtered on, and it's the column Procmon repeats on every single row.
+        $nameCol = ($rows[0].PSObject.Properties.Name | Where-Object { $_ -match '^Process Name$' } | Select-Object -First 1)
+        if ($nameCol) { $rows = $rows | Select-Object -ExcludeProperty $nameCol -Property * }
 
-    $filtered = $rows | Where-Object { $ProcessId -contains [int]$_.$pidCol }
-    if ($nameCol) { $filtered = $filtered | Select-Object -ExcludeProperty $nameCol -Property * }
-    $filtered | Export-Csv -Path $csvOut -NoTypeInformation
-    Log "$($filtered.Count) of $($rows.Count) event(s) matched PID(s) $($ProcessId -join ', ')" Green
+        $filtered = $rows | Where-Object { $ProcessId -contains [int]$_.$pidCol }
+        $filtered | Microsoft.PowerShell.Utility\Export-Csv -Path $csvOut -NoTypeInformation
+        Log "$($filtered.Count) of $($rows.Count) event(s) matched PID(s) $($ProcessId -join ', ')" Green
+
+        # If the unfiltered export is being kept, re-save it too so Process Name doesn't survive
+        # in that file either.
+        if ($KeepIntermediateFiles -and $nameCol) {
+            $rows | Microsoft.PowerShell.Utility\Export-Csv -Path $csvAll -NoTypeInformation -Force
+        }
+
+        # ---------------------------------------------------------------------------
+        # Registry access locations - every unique key/value path touched by a Reg* operation
+        # ---------------------------------------------------------------------------
+        $opCol   = ($rows[0].PSObject.Properties.Name | Where-Object { $_ -match '^Operation$' } | Select-Object -First 1)
+        $pathCol = ($rows[0].PSObject.Properties.Name | Where-Object { $_ -match '^Path$' }      | Select-Object -First 1)
+        if ($opCol -and $pathCol) {
+            $regPaths = $filtered |
+                Where-Object { $_.$opCol -match '^Reg' } |
+                ForEach-Object { $_.$pathCol } |
+                Where-Object { $_ } |
+                Sort-Object -Unique
+
+            $regPaths | Microsoft.PowerShell.Utility\Out-File -FilePath $regOut -Encoding UTF8
+            Log "$($regPaths.Count) unique registry location(s) -> $regOut" Green
+        } else {
+            Log "Could not find Operation/Path columns - skipping registry location list." Yellow
+        }
+    } catch {
+        # ParameterBindingException et al. render with the outer script's invocation info by
+        # default, hiding which internal line/cmdlet actually failed - surface the real one.
+        Log "FAILED at '$($_.InvocationInfo.Line.Trim())' (line $($_.InvocationInfo.ScriptLineNumber)): $($_.Exception.Message)" Red
+        throw
+    }
 }
 
 if (-not $KeepIntermediateFiles) {
@@ -177,4 +220,5 @@ if (-not $KeepIntermediateFiles) {
 }
 
 Log "Done -> $csvOut" Green
+if (Test-Path $regOut) { Log "Registry locations -> $regOut" Green }
 $csvOut
