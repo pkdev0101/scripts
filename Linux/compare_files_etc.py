@@ -21,6 +21,11 @@ AUTO_INSTALL_DEBSUMS = True
 # Batching avoids spawning one dpkg-query process for every file in /etc.
 DPKG_QUERY_BATCH_SIZE = 250
 
+# Keep integrity checking focused on /etc configuration files.
+# `debsums -ce` checks changed configuration files only, which is
+# much faster and more relevant for this /etc scanner than `-ca`.
+DEBSUMS_TIMEOUT = 120
+
 
 HIGH_RISK_PATHS = (
     "/etc/cron.d/",
@@ -289,13 +294,17 @@ def get_modified_package_files(debsums_available):
         return modified
 
     print()
-    print("[*] Running debsums against installed packages...")
+    print("[*] Running fast debsums check on package configuration files only...")
+    print(f"[*] debsums timeout: {DEBSUMS_TIMEOUT} seconds")
 
-    # -a = include configuration files
-    # -c = only report changed files
+    # -c = report changed files
+    # -e = check configuration files only
+    #
+    # This scanner targets /etc, so checking every regular package file
+    # on the entire system with `debsums -ca` wastes a lot of time.
     code, output, error = run_command(
-        ["debsums", "-ca"],
-        timeout=600
+        ["debsums", "-ce"],
+        timeout=DEBSUMS_TIMEOUT
     )
 
     for line in output.splitlines():
@@ -307,9 +316,18 @@ def get_modified_package_files(debsums_available):
                 os.path.normpath(line)
             )
 
-    print(
-        f"[OK] debsums reported {len(modified)} changed package files."
-    )
+    if code == 124:
+        print("[!] debsums timed out; continuing with the results collected so far.")
+        if error:
+            print(f"[!] {error}")
+    elif code not in (0, 1):
+        print(f"[!] debsums exited with status {code}; continuing.")
+        if error:
+            print(f"[!] {error}")
+    else:
+        print(
+            f"[OK] debsums reported {len(modified)} changed configuration files."
+        )
 
     return modified
 
