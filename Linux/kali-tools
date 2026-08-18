@@ -1,0 +1,531 @@
+file FQ1
+exiftool FQ1
+strings FQ1 | grep -iE "flag|password|secret|key"
+binwalk FQ1
+xxd -l 64 FQ1
+
+
+
+# =========================
+# BASIC FILE INFO
+# =========================
+
+file suspicious_file
+ls -lah
+find . -type f
+find . -type f -name ".*"
+
+# =========================
+# STRINGS / FLAG SEARCHING
+# =========================
+
+strings file
+strings -a file
+strings file | grep -i flag
+strings file | grep -iE "flag|password|secret|key|token"
+grep -Rni "flag{" .
+grep -RniE "flag|password|secret|key|token" .
+
+# =========================
+# METADATA / EXIFTOOL
+# =========================
+
+exiftool file
+exiftool image.jpg
+exiftool image.png
+exiftool file.pdf
+exiftool *
+exiftool file | grep -iE "flag|comment|description|author|creator|software|gps"
+
+# =========================
+# STEGHIDE
+# Usually JPEG/BMP/WAV/AU
+# =========================
+
+steghide info image.jpg
+steghide extract -sf image.jpg
+steghide extract -sf image.jpg -xf extracted.txt
+
+# =========================
+# ZSTEG
+# Mainly PNG/BMP
+# =========================
+
+zsteg image.png
+zsteg -a image.png
+
+zsteg -E b1,r,lsb,xy image.png
+zsteg -E b1,g,lsb,xy image.png
+zsteg -E b1,b,lsb,xy image.png
+zsteg -E b1,a,lsb,xy image.png
+
+zsteg -E b1,r,lsb,xy image.png > red.bin
+zsteg -E b1,g,lsb,xy image.png > green.bin
+zsteg -E b1,b,lsb,xy image.png > blue.bin
+zsteg -E b1,a,lsb,xy image.png > alpha.bin
+
+file red.bin
+file green.bin
+file blue.bin
+file alpha.bin
+
+strings red.bin
+strings green.bin
+strings blue.bin
+strings alpha.bin
+
+# =========================
+# BINWALK
+# Embedded/appended files
+# =========================
+
+binwalk file
+binwalk image.jpg
+binwalk image.png
+
+binwalk -e file
+binwalk -Me file
+
+find . -type d -name "*extracted*"
+find _file.extracted -type f
+
+# =========================
+# HEX / XXD
+# =========================
+
+xxd file
+xxd file | head
+xxd file | tail
+
+xxd -l 32 file
+xxd -l 64 file
+
+xxd -s 2026 file
+xxd -s 2026 -l 100 file
+
+xxd file | grep -i "flag"
+
+hexdump -C file
+hexdump -C file | head
+hexdump -C file | tail
+
+hexedit file
+bless file
+
+# =========================
+# BASE64
+# =========================
+
+echo "SGVsbG8=" | base64 -d
+
+base64 -d encoded.txt
+base64 -d encoded.txt > decoded.bin
+
+base64 file
+base64 file > encoded.txt
+
+# =========================
+# HEX STRING DECODING
+# =========================
+
+echo "666c6167" | xxd -r -p
+
+xxd -r -p hex.txt
+xxd -r -p hex.txt > decoded.bin
+
+# =========================
+# ROT13
+# =========================
+
+echo "synt" | tr 'A-Za-z' 'N-ZA-Mn-za-m'
+
+# =========================
+# REVERSE TEXT
+# =========================
+
+echo "galf" | rev
+rev file.txt
+
+# =========================
+# ZIP FILES
+# =========================
+
+unzip file.zip
+unzip -l file.zip
+
+zipinfo file.zip
+
+7z l file.zip
+7z x file.zip
+
+# =========================
+# 7Z / OTHER ARCHIVES
+# =========================
+
+7z l file
+7z x file
+
+# =========================
+# TAR
+# =========================
+
+tar -tf file.tar
+tar -xf file.tar
+
+tar -tzf file.tar.gz
+tar -xzf file.tar.gz
+
+# =========================
+# GZIP
+# =========================
+
+gzip -d file.gz
+gunzip file.gz
+
+# =========================
+# BZIP2
+# =========================
+
+bzip2 -d file.bz2
+bunzip2 file.bz2
+
+# =========================
+# XZ
+# =========================
+
+xz -d file.xz
+unxz file.xz
+
+# =========================
+# HASHES
+# =========================
+
+md5sum file
+sha1sum file
+sha256sum file
+sha512sum file
+
+# =========================
+# WINDOWS POWERSHELL HASH
+# =========================
+
+Get-FileHash .\file.exe -Algorithm MD5
+Get-FileHash .\file.exe -Algorithm SHA1
+Get-FileHash .\file.exe -Algorithm SHA256
+
+# =========================
+# PNG ANALYSIS
+# =========================
+
+file image.png
+exiftool image.png
+strings image.png
+zsteg image.png
+zsteg -a image.png
+pngcheck image.png
+pngcheck -v image.png
+binwalk image.png
+binwalk -e image.png
+
+# =========================
+# JPEG ANALYSIS
+# =========================
+
+file image.jpg
+exiftool image.jpg
+strings image.jpg
+steghide info image.jpg
+binwalk image.jpg
+binwalk -e image.jpg
+xxd image.jpg | tail
+
+# =========================
+# IMAGE INFORMATION
+# =========================
+
+identify image.png
+identify -verbose image.png
+
+# =========================
+# RGB COLOR CHANNELS
+# ImageMagick
+# =========================
+
+convert image.png -channel R -separate red.png
+convert image.png -channel G -separate green.png
+convert image.png -channel B -separate blue.png
+
+# Alpha channel
+convert image.png -alpha extract alpha.png
+
+# Newer ImageMagick may use "magick"
+magick image.png -channel R -separate red.png
+magick image.png -channel G -separate green.png
+magick image.png -channel B -separate blue.png
+magick image.png -alpha extract alpha.png
+
+# =========================
+# OCR IF TEXT IS INSIDE IMAGE
+# =========================
+
+tesseract image.png stdout
+tesseract image.png output
+
+# =========================
+# PDF ANALYSIS
+# =========================
+
+file file.pdf
+pdfinfo file.pdf
+exiftool file.pdf
+strings file.pdf
+
+pdftotext file.pdf -
+pdftotext file.pdf output.txt
+
+pdftotext file.pdf - | grep -i flag
+pdftotext file.pdf - | grep -iE "flag|password|secret|key"
+
+pdfimages -list file.pdf
+pdfimages -all file.pdf extracted
+
+# =========================
+# AUDIO ANALYSIS
+# =========================
+
+file audio.wav
+exiftool audio.wav
+strings audio.wav
+ffprobe audio.wav
+
+# =========================
+# VIDEO ANALYSIS
+# =========================
+
+file video.mp4
+exiftool video.mp4
+ffprobe video.mp4
+strings video.mp4
+
+# Extract frames
+ffmpeg -i video.mp4 frame_%04d.png
+
+# Extract audio
+ffmpeg -i video.mp4 -vn audio.wav
+
+# =========================
+# CHECK FILE HEADER
+# =========================
+
+xxd -l 16 file
+
+# Common magic bytes:
+#
+# PNG   = 89 50 4E 47
+# JPG   = FF D8 FF
+# ZIP   = 50 4B 03 04
+# PDF   = 25 50 44 46
+# GIF   = 47 49 46 38
+# EXE   = 4D 5A
+# ELF   = 7F 45 4C 46
+# GZIP  = 1F 8B
+
+# =========================
+# CHECK END OF FILE
+# Useful for appended hidden data
+# =========================
+
+xxd file | tail -50
+strings file | tail -50
+binwalk file
+
+# =========================
+# CARVE FILES
+# =========================
+
+foremost file
+foremost -i file -o output
+
+scalpel file -o output
+
+# =========================
+# SEARCH DIRECTORY
+# =========================
+
+grep -Rni "flag{" .
+grep -Rni "password" .
+grep -Rni "secret" .
+grep -Rni "key" .
+
+grep -RniE "flag\{|flag|password|secret|key|token" .
+
+# =========================
+# FIND FILES BY EXTENSION
+# =========================
+
+find . -type f -name "*.txt"
+find . -type f -name "*.png"
+find . -type f -name "*.jpg"
+find . -type f -name "*.jpeg"
+find . -type f -name "*.zip"
+find . -type f -name "*.pdf"
+find . -type f -name "*.wav"
+
+# =========================
+# FIND LARGE FILES
+# =========================
+
+find . -type f -size +1M -ls
+
+# =========================
+# SORT FILES BY SIZE
+# =========================
+
+du -ah . | sort -h
+du -ah . | sort -rh | head
+
+# =========================
+# SORT FILES BY MODIFICATION TIME
+# =========================
+
+find . -type f -printf '%TY-%Tm-%Td %TH:%TM:%TS %p\n' | sort
+
+# =========================
+# CHECK MIME TYPE
+# =========================
+
+file --mime file
+file --mime-type file
+
+# =========================
+# EXTRACT ONLY PRINTABLE STRINGS
+# =========================
+
+strings -n 4 file
+strings -n 6 file
+strings -n 8 file
+
+# Unicode strings
+strings -el file
+strings -eb file
+
+# =========================
+# LOOK FOR URLs / IPS / EMAILS
+# =========================
+
+strings file | grep -Eo 'https?://[^ ]+'
+
+strings file | grep -Eo \
+'[0-9]{1,3}(\.[0-9]{1,3}){3}'
+
+strings file | grep -Eio \
+'[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}'
+
+# =========================
+# FILE TIMESTAMPS
+# =========================
+
+stat file
+exiftool file | grep -i date
+
+# =========================
+# COMPARE FILES
+# =========================
+
+diff file1.txt file2.txt
+cmp file1 file2
+
+sha256sum file1 file2
+
+# =========================
+# CHECK FOR DUPLICATE FILES
+# =========================
+
+find . -type f -exec sha256sum {} \; | sort
+
+# =========================
+# EXTRACT BY BYTE OFFSET
+# =========================
+
+dd if=file of=output.bin bs=1 skip=2026
+
+# Example: extract 500 bytes starting at offset 2026
+dd if=file of=output.bin bs=1 skip=2026 count=500
+
+# =========================
+# CUT OFF HEADER / TRAILING DATA
+# =========================
+
+dd if=file of=output.bin bs=1 skip=100
+
+head -c 1000 file > first1000.bin
+tail -c 1000 file > last1000.bin
+
+# =========================
+# TEST DECODED / EXTRACTED FILE
+# =========================
+
+file extracted.bin
+exiftool extracted.bin
+strings extracted.bin
+xxd extracted.bin | head
+binwalk extracted.bin
+
+# =========================
+# COMMON QUICK FQ WORKFLOW
+# =========================
+
+file FQ1
+exiftool FQ1
+strings FQ1 | grep -iE "flag|password|secret|key|token"
+binwalk FQ1
+xxd -l 64 FQ1
+
+# =========================
+# QUICK PNG WORKFLOW
+# =========================
+
+file FQ1.png
+exiftool FQ1.png
+strings FQ1.png
+pngcheck -v FQ1.png
+zsteg -a FQ1.png
+binwalk FQ1.png
+
+# =========================
+# QUICK JPEG WORKFLOW
+# =========================
+
+file FQ1.jpg
+exiftool FQ1.jpg
+strings FQ1.jpg
+steghide info FQ1.jpg
+binwalk FQ1.jpg
+xxd FQ1.jpg | tail
+
+# =========================
+# QUICK PDF WORKFLOW
+# =========================
+
+file FQ1.pdf
+pdfinfo FQ1.pdf
+exiftool FQ1.pdf
+pdftotext FQ1.pdf -
+strings FQ1.pdf
+pdfimages -list FQ1.pdf
+
+# =========================
+# QUICK ARCHIVE WORKFLOW
+# =========================
+
+file FQ1
+7z l FQ1
+7z x FQ1
+
+# =========================
+# AFTER EXTRACTING EVERYTHING
+# =========================
+
+find . -type f
+grep -RniE "flag\{|flag|password|secret|key|token" .
+find . -type f -exec file {} \;
