@@ -1,57 +1,102 @@
 #!/bin/bash
 #
-# chrome.sh - Secure configuration for Google Chrome / Chromium on
-# Debian-based Linux (Ubuntu, Linux Mint).
+# chrome.sh
 #
-# Chrome has no per-user prefs file like Firefox's user.js (see
-# firefox.sh) - browser settings are only enforceable machine-wide via
-# admin "managed policy" JSON files, which is what this script writes.
-# Applies to ALL users on the machine, requires closing and reopening
-# every Chrome/Chromium window to take effect. Verify at chrome://policy.
+# Machine-wide security and privacy policies for:
+#   - Google Chrome on Debian/Ubuntu
+#   - Chromium installed as a Debian package
+#   - Chromium installed as an Ubuntu snap
+#
+# Policies apply to all users.
+#
+# Run:
+#   chmod +x chrome.sh
+#   sudo ./chrome.sh
+#
+# After running:
+#   1. Fully close Chromium/Chrome.
+#   2. Reopen it.
+#   3. Visit chrome://policy
+#   4. Click "Reload policies".
+#
 
-set -u
+set -euo pipefail
 
-echo "======================"
+###############################################################################
+# Require root
+###############################################################################
+
+if [[ "${EUID}" -ne 0 ]]; then
+    echo "Re-running this script with sudo..."
+    exec sudo /bin/bash "$0" "$@"
+fi
+
+###############################################################################
+# Requirements
+###############################################################################
+
+if ! command -v python3 >/dev/null 2>&1; then
+    echo "ERROR: python3 is required to validate the policy JSON." >&2
+    exit 1
+fi
+
+###############################################################################
+# General setup
+###############################################################################
+
+echo "============================================================"
 echo "Chrome / Chromium security hardening"
-echo "======================"
+echo "============================================================"
 
-BACKUP="/var/backups/chrome-policy-$(date +%Y%m%d-%H%M%S)"
-sudo mkdir -p "$BACKUP"
+TIMESTAMP="$(date +%Y%m%d-%H%M%S)"
+BACKUP="/var/backups/chromium-policy-${TIMESTAMP}"
 
-# Managed policy JSON. Blank lines are valid JSON whitespace (grouped
-# for readability); the JSON spec does not allow comments, so the
-# rationale for each group lives here instead:
+install -d -o root -g root -m 0700 "$BACKUP"
+
+echo "Backup directory: $BACKUP"
+
+###############################################################################
+# Managed policy JSON
+###############################################################################
 #
-#   - Password/autofill manager disabled (avoid local credential store)
-#   - Sign-in, sync and telemetry disabled (no data leaves the machine
-#     via account/metrics channels)
-#   - Enhanced Safe Browsing, TLS 1.2 minimum, HTTPS-Only Mode forced,
-#     cert-error click-through blocked, OCSP revocation checks on
-#   - Popups/notifications/geolocation/sensors/USB/Bluetooth prompts
-#     default to blocked, third-party cookies blocked
-#   - Autoplay, search suggestions, network prediction, spellcheck
-#     service and background mode disabled (reduce data sent to Google
-#     and unnecessary background activity)
-#   - Remote debugging disabled, site isolation on, WebRTC local IP
-#     leak prevented, insecure command-line flags warned about
-#   - Downloads: always prompt for location, dangerous downloads blocked
-#   - Browsing data cleared automatically on every exit
-POLICY_JSON='{
+# Notes:
+#
+# SafeBrowsingProtectionLevel:
+#   0 = Safe Browsing disabled
+#   1 = Standard Protection
+#   2 = Enhanced Protection
+#
+# This script uses 1 because it provides Safe Browsing protection without
+# forcing Enhanced Protection's additional data sharing.
+#
+# DeveloperToolsAvailability:
+#   0 = Developer tools allowed except where restricted
+#   1 = Developer tools fully allowed
+#   2 = Developer tools disabled
+#
+# IncognitoModeAvailability:
+#   0 = Incognito available
+#   1 = Incognito disabled
+#   2 = Incognito forced
+#
+###############################################################################
+
+POLICY_JSON="$(cat <<'JSON'
+{
   "PasswordManagerEnabled": false,
   "PasswordLeakDetectionEnabled": true,
   "AutofillAddressEnabled": false,
   "AutofillCreditCardEnabled": false,
 
   "IncognitoModeAvailability": 1,
-  "DeveloperToolsAvailability": 1,
+  "DeveloperToolsAvailability": 2,
   "BrowserSignin": 0,
   "SyncDisabled": true,
 
   "MetricsReportingEnabled": false,
-  "SafeBrowsingProtectionLevel": 2,
+  "SafeBrowsingProtectionLevel": 1,
   "SafeBrowsingExtendedReportingEnabled": false,
 
-  "SSLVersionMin": "tls1.2",
   "SSLErrorOverrideAllowed": false,
   "AllowInsecureLocalhost": false,
   "HttpsOnlyMode": "force_enabled",
@@ -95,56 +140,204 @@ POLICY_JSON='{
     "browsing_history",
     "download_history",
     "cookies_and_other_site_data",
-    "cache",
+    "cached_images_and_files",
     "password_signin",
     "autofill"
   ]
-}'
-
-write_policy() {
-    local dir="$1"
-    local file="$dir/99-security-hardening.json"
-
-    sudo mkdir -p "$dir"
-
-    if [ -f "$file" ]; then
-        sudo cp -a "$file" "$BACKUP/$(basename "$dir")-99-security-hardening.json.bak"
-    fi
-
-    echo "$POLICY_JSON" | sudo tee "$file" >/dev/null
-    sudo chown root:root "$file"
-    sudo chmod 644 "$file"
-    echo "Wrote $file"
 }
+JSON
+)"
 
-FOUND=0
+###############################################################################
+# Validate JSON
+###############################################################################
 
-if command -v google-chrome-stable >/dev/null 2>&1 || command -v google-chrome >/dev/null 2>&1; then
-    echo "======================"
-    echo "Google Chrome detected - writing managed policy"
-    write_policy "/etc/opt/chrome/policies/managed"
-    FOUND=1
-fi
+TEMP_JSON="$(mktemp)"
+trap 'rm -f "$TEMP_JSON"' EXIT
 
-if command -v chromium-browser >/dev/null 2>&1 || command -v chromium >/dev/null 2>&1; then
-    echo "======================"
-    echo "Chromium detected - writing managed policy"
-    if command -v snap >/dev/null 2>&1 && snap list chromium >/dev/null 2>&1; then
-        echo "NOTE: Chromium is installed as a snap - snap confinement means it may"
-        echo "not read /etc policy directories at all. If settings don't apply after"
-        echo "restarting the browser, install google-chrome-stable (.deb) instead."
-    fi
-    write_policy "/etc/chromium-browser/policies/managed"
-    write_policy "/etc/chromium/policies/managed"
-    FOUND=1
-fi
+printf '%s\n' "$POLICY_JSON" > "$TEMP_JSON"
 
-if [ "$FOUND" -eq 0 ]; then
-    echo "No Google Chrome or Chromium installation found. Install one, then re-run this script."
+if ! python3 -m json.tool "$TEMP_JSON" >/dev/null; then
+    echo "ERROR: The managed policy JSON is invalid." >&2
     exit 1
 fi
 
-echo "======================"
-echo "Done. Fully close (all windows) and reopen the browser for policies to take effect."
-echo "Verify with chrome://policy - every setting above should show as 'OK', source 'Platform'."
-echo "Backup of any pre-existing policy files saved in $BACKUP"
+echo "Policy JSON validation: OK"
+
+###############################################################################
+# Write a managed-policy file
+###############################################################################
+
+write_policy() {
+    local policy_dir="$1"
+    local policy_file="${policy_dir}/99-security-hardening.json"
+    local backup_name
+
+    # Turn a path such as:
+    #   /etc/chromium/policies/managed
+    # into:
+    #   etc_chromium_policies_managed
+    backup_name="${policy_dir#/}"
+    backup_name="${backup_name//\//_}"
+
+    install -d -o root -g root -m 0755 "$policy_dir"
+
+    if [[ -e "$policy_file" || -L "$policy_file" ]]; then
+        cp -a \
+            "$policy_file" \
+            "${BACKUP}/${backup_name}_99-security-hardening.json.bak"
+
+        echo "Backed up existing policy:"
+        echo "  $policy_file"
+    fi
+
+    # install replaces the file and enforces secure ownership and permissions.
+    install \
+        -o root \
+        -g root \
+        -m 0644 \
+        "$TEMP_JSON" \
+        "$policy_file"
+
+    echo "Wrote managed policy:"
+    echo "  $policy_file"
+}
+
+###############################################################################
+# Detect browsers
+###############################################################################
+
+FOUND=0
+
+###############################################################################
+# Google Chrome
+###############################################################################
+
+if command -v google-chrome-stable >/dev/null 2>&1 ||
+   command -v google-chrome >/dev/null 2>&1; then
+
+    echo
+    echo "Google Chrome detected."
+
+    write_policy "/etc/opt/chrome/policies/managed"
+
+    FOUND=1
+fi
+
+###############################################################################
+# Chromium
+###############################################################################
+
+if command -v chromium >/dev/null 2>&1 ||
+   command -v chromium-browser >/dev/null 2>&1; then
+
+    echo
+    echo "Chromium detected."
+
+    # Normal Chromium Linux policy location.
+    write_policy "/etc/chromium/policies/managed"
+
+    # Ubuntu Chromium packages and Chromium snap policy location.
+    write_policy "/etc/chromium-browser/policies/managed"
+
+    FOUND=1
+fi
+
+###############################################################################
+# Chromium snap support
+###############################################################################
+
+if command -v snap >/dev/null 2>&1 &&
+   snap list chromium >/dev/null 2>&1; then
+
+    echo
+    echo "Ubuntu Chromium snap detected."
+
+    SNAP_POLICY_PLUG="chromium:etc-chromium-browser-policies"
+
+    CONNECTION_LINE="$(
+        snap connections chromium 2>/dev/null |
+        grep 'chromium:etc-chromium-browser-policies' || true
+    )"
+
+    if [[ "$CONNECTION_LINE" == *":system-files"* ]]; then
+        echo "Chromium snap policy connection: connected"
+    else
+        echo "Chromium snap policy connection is not currently connected."
+        echo "Attempting to connect it..."
+
+        if snap connect "$SNAP_POLICY_PLUG" :system-files; then
+            echo "Chromium snap policy connection: connected"
+        else
+            echo
+            echo "WARNING: Could not connect the Chromium policy interface."
+            echo "Policies were still written to:"
+            echo "  /etc/chromium-browser/policies/managed"
+            echo
+            echo "Check manually with:"
+            echo "  snap connections chromium"
+        fi
+    fi
+
+    FOUND=1
+fi
+
+###############################################################################
+# No browser found
+###############################################################################
+
+if [[ "$FOUND" -eq 0 ]]; then
+    echo
+    echo "ERROR: Google Chrome or Chromium was not detected." >&2
+    echo "Install the browser and run this script again." >&2
+    exit 1
+fi
+
+###############################################################################
+# Final verification
+###############################################################################
+
+echo
+echo "============================================================"
+echo "Installed policy files"
+echo "============================================================"
+
+for file in \
+    /etc/opt/chrome/policies/managed/99-security-hardening.json \
+    /etc/chromium/policies/managed/99-security-hardening.json \
+    /etc/chromium-browser/policies/managed/99-security-hardening.json
+do
+    if [[ -f "$file" ]]; then
+        stat -c '%A %a %U:%G %n' "$file"
+    fi
+done
+
+echo
+echo "============================================================"
+echo "Policy JSON"
+echo "============================================================"
+
+python3 -m json.tool "$TEMP_JSON"
+
+echo
+echo "============================================================"
+echo "Completed"
+echo "============================================================"
+echo
+echo "Fully close every Chrome/Chromium window."
+echo
+echo "Check for remaining Chromium processes with:"
+echo "  pgrep -a chromium"
+echo
+echo "Then reopen the browser and visit:"
+echo "  chrome://policy"
+echo
+echo "Click 'Reload policies'."
+echo
+echo "Policies should show:"
+echo "  Source: Platform"
+echo "  Level: Mandatory"
+echo "  Status: OK"
+echo
+echo "Backup directory:"
+echo "  $BACKUP"
