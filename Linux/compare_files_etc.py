@@ -17,6 +17,15 @@ LIVE_ETC = "/etc"
 # Set False if you DO NOT want the script installing packages
 AUTO_INSTALL_DEBSUMS = True
 
+# Number of paths passed to dpkg-query -S at once.
+# Batching avoids spawning one dpkg-query process for every file in /etc.
+DPKG_QUERY_BATCH_SIZE = 250
+
+# Keep integrity checking focused on /etc configuration files.
+# `debsums -ce` checks changed configuration files only, which is
+# much faster and more relevant for this /etc scanner than `-ca`.
+DEBSUMS_TIMEOUT = 120
+
 
 HIGH_RISK_PATHS = (
     "/etc/cron.d/",
@@ -92,6 +101,20 @@ def run_command(command, timeout=120):
         )
 
         return result.returncode, result.stdout.strip(), result.stderr.strip()
+
+    except subprocess.TimeoutExpired as e:
+        stdout = e.stdout or ""
+        stderr = e.stderr or ""
+
+        if isinstance(stdout, bytes):
+            stdout = stdout.decode(errors="ignore")
+
+        if isinstance(stderr, bytes):
+            stderr = stderr.decode(errors="ignore")
+
+        return 124, stdout.strip(), (
+            stderr.strip() or f"Command timed out after {timeout} seconds"
+        )
 
     except Exception as e:
         return 1, "", str(e)
@@ -207,23 +230,56 @@ def read_text_safe(path, max_bytes=200000):
 # PACKAGE OWNERSHIP
 # ============================================================
 
-def get_package_owner(path):
+def get_package_owners(paths, batch_size=DPKG_QUERY_BATCH_SIZE):
+    """
+    Return {path: package_or_None} for all supplied paths.
 
-    code, output, _ = run_command([
-        "dpkg-query",
-        "-S",
-        path
-    ])
+    The old version ran `dpkg-query -S` once per /etc file. On a normal
+    Mint installation that can mean thousands of subprocesses and make
+    the scanner appear to hang. This version queries paths in batches.
+    """
 
-    if code != 0 or not output:
-        return None
+    normalized_paths = [os.path.normpath(path) for path in paths]
+    owners = {path: None for path in normalized_paths}
 
-    first = output.splitlines()[0]
+    if not normalized_paths:
+        return owners
 
-    if ":" not in first:
-        return None
+    total = len(normalized_paths)
 
-    return first.split(":", 1)[0]
+    for start in range(0, total, batch_size):
+        batch = normalized_paths[start:start + batch_size]
+
+        code, output, error = run_command(
+            ["dpkg-query", "-S", "--", *batch],
+            timeout=180
+        )
+
+        # dpkg-query -S may return a non-zero exit status when some paths
+        # are unowned while still printing successful matches. Parse stdout
+        # regardless of the return code.
+        if output:
+            for line in output.splitlines():
+                if ": " not in line:
+                    continue
+
+                package_part, matched_path = line.split(": ", 1)
+                matched_path = os.path.normpath(matched_path.strip())
+
+                package = package_part.split(",", 1)[0].strip()
+
+                if matched_path in owners:
+                    owners[matched_path] = package
+
+        done = min(start + len(batch), total)
+        print(
+            f"\r[*] Package ownership lookup: {done}/{total}",
+            end="",
+            flush=True
+        )
+
+    print()
+    return owners
 
 
 # ============================================================
@@ -238,13 +294,17 @@ def get_modified_package_files(debsums_available):
         return modified
 
     print()
-    print("[*] Running debsums against installed packages...")
+    print("[*] Running fast debsums check on package configuration files only...")
+    print(f"[*] debsums timeout: {DEBSUMS_TIMEOUT} seconds")
 
-    # -a = include configuration files
-    # -c = only report changed files
+    # -c = report changed files
+    # -e = check configuration files only
+    #
+    # This scanner targets /etc, so checking every regular package file
+    # on the entire system with `debsums -ca` wastes a lot of time.
     code, output, error = run_command(
-        ["debsums", "-ca"],
-        timeout=600
+        ["debsums", "-ce"],
+        timeout=DEBSUMS_TIMEOUT
     )
 
     for line in output.splitlines():
@@ -256,9 +316,18 @@ def get_modified_package_files(debsums_available):
                 os.path.normpath(line)
             )
 
-    print(
-        f"[OK] debsums reported {len(modified)} changed package files."
-    )
+    if code == 124:
+        print("[!] debsums timed out; continuing with the results collected so far.")
+        if error:
+            print(f"[!] {error}")
+    elif code not in (0, 1):
+        print(f"[!] debsums exited with status {code}; continuing.")
+        if error:
+            print(f"[!] {error}")
+    else:
+        print(
+            f"[OK] debsums reported {len(modified)} changed configuration files."
+        )
 
     return modified
 
@@ -451,13 +520,12 @@ def score_file(
     path,
     live_only,
     reference_changed,
-    package_modified
+    package_modified,
+    owner
 ):
 
     score = 0
     reasons = []
-
-    owner = get_package_owner(path)
 
     if path in live_only:
         score += 3
@@ -604,18 +672,37 @@ print("[*] Scanning all live /etc files...")
 
 live_files = scan_etc()
 
+print(f"[*] Found {len(live_files)} files under /etc.")
+
+# Resolve dpkg ownership in batches instead of starting one dpkg-query
+# subprocess for every file.
+print("[*] Resolving package ownership in batches...")
+package_owners = get_package_owners(live_files)
+
 results = []
 
-for path in live_files:
+total_files = len(live_files)
+
+for index, path in enumerate(live_files, start=1):
 
     results.append(
         score_file(
             path,
             live_only,
             reference_changed,
-            package_modified
+            package_modified,
+            package_owners.get(os.path.normpath(path))
         )
     )
+
+    if index == total_files or index % 100 == 0:
+        print(
+            f"\r[*] Scoring files: {index}/{total_files}",
+            end="",
+            flush=True
+        )
+
+print()
 
 
 results.sort(
