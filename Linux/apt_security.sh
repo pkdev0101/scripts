@@ -37,6 +37,19 @@ sudo cp -a /etc/apt/trusted.gpg.d "$BACKUP/trusted.gpg.d.bak" 2>/dev/null
 sudo cp -a /etc/update-manager/release-upgrades "$BACKUP/release-upgrades.bak" 2>/dev/null
 
 echo "======================"
+echo "Installing and enabling unattended-upgrades"
+if ! dpkg -s unattended-upgrades >/dev/null 2>&1; then
+    sudo apt-get update
+    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y unattended-upgrades
+else
+    echo "unattended-upgrades is already installed"
+fi
+
+sudo systemctl unmask unattended-upgrades.service 2>/dev/null || true
+sudo systemctl enable unattended-upgrades.service 2>/dev/null || true
+sudo systemctl start unattended-upgrades.service 2>/dev/null || true
+
+echo "======================"
 echo "Writing hardened APT drop-in: /etc/apt/apt.conf.d/99-security-hardening"
 echo "(alphabetically last, so it wins over any conflicting values already in 10periodic/20auto-upgrades/50unattended-upgrades)"
 sudo tee /etc/apt/apt.conf.d/99-security-hardening >/dev/null <<'EOF'
@@ -70,6 +83,7 @@ Unattended-Upgrade::Automatic-Reboot-WithUsers "false";
 Unattended-Upgrade::Mail "root";
 Unattended-Upgrade::MailOnlyOnError "true";
 Unattended-Upgrade::SyslogEnable "true";
+Unattended-Upgrade::Verbose "true";
 EOF
 sudo chown root:root /etc/apt/apt.conf.d/99-security-hardening
 sudo chmod 644 /etc/apt/apt.conf.d/99-security-hardening
@@ -89,8 +103,9 @@ fi
 
 echo "======================"
 echo "Enabling automatic update services"
-sudo systemctl enable --now unattended-upgrades.service 2>/dev/null
-sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer 2>/dev/null
+sudo systemctl unmask unattended-upgrades.service 2>/dev/null || true
+sudo systemctl enable --now unattended-upgrades.service 2>/dev/null || true
+sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer 2>/dev/null || true
 
 echo "======================"
 echo "Checking for insecure settings already present in existing apt.conf.d files"
@@ -120,6 +135,37 @@ echo "Refreshing package lists and checking for signature problems"
 sudo apt-get update 2>&1 | sudo tee "$BACKUP/apt-update.log"
 grep -niE 'NO_PUBKEY|is not signed|could not be verified|untrusted' "$BACKUP/apt-update.log"
 echo "Any signature warnings above indicate a broken or malicious repo."
+
+echo "======================"
+echo "Checking for kernel updates"
+CURRENT_KERNEL="$(uname -r 2>/dev/null || true)"
+echo "Running kernel: ${CURRENT_KERNEL:-unknown}"
+
+# Upgrade installed kernel meta-packages only. This avoids guessing a new
+# kernel flavor that may not match the machine.
+KERNEL_META_PACKAGES="$(
+    dpkg-query -W -f='${binary:Package}\n' 2>/dev/null |
+    grep -E '^(linux-generic|linux-image-generic|linux-headers-generic|linux-generic-hwe-[0-9.]+|linux-image-generic-hwe-[0-9.]+|linux-headers-generic-hwe-[0-9.]+)$' |
+    sort -u || true
+)"
+
+if [ -n "$KERNEL_META_PACKAGES" ]; then
+    echo "Installed kernel meta-package(s):"
+    echo "$KERNEL_META_PACKAGES"
+    echo
+    echo "Upgrading installed kernel meta-packages if updates are available..."
+
+    while IFS= read -r pkg; do
+        [ -z "$pkg" ] && continue
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --only-upgrade "$pkg" || true
+    done <<< "$KERNEL_META_PACKAGES"
+
+    echo "Kernel package update check complete."
+    echo "If a newer kernel was installed, reboot when appropriate."
+else
+    echo "No supported generic/HWE kernel meta-package detected."
+    echo "No kernel package was changed automatically."
+fi
 
 echo "======================"
 echo "Ensuring debsums is installed (needed for the content/config integrity checks below)"
@@ -291,6 +337,40 @@ if command -v file >/dev/null 2>&1; then
     echo "Full list saved to $BINARY_LOG"
 else
     echo "'file' command not available - cannot classify findings as binaries."
+fi
+
+echo "======================"
+echo "Checking held packages"
+HELD_PACKAGES="$(apt-mark showhold 2>/dev/null || true)"
+
+if [ -z "$HELD_PACKAGES" ]; then
+    echo "No held packages found."
+else
+    echo "Held packages:"
+    echo "$HELD_PACKAGES"
+    echo
+    echo "Held packages can prevent security/kernel updates."
+    echo "Review them before unholding."
+
+    UNHOLD_ALL="n"
+    if [ -r /dev/tty ]; then
+        printf "Unhold ALL packages listed above? [y/N] "
+        read -r UNHOLD_ALL < /dev/tty
+    fi
+
+    case "$UNHOLD_ALL" in
+        y|Y|yes|YES)
+            while IFS= read -r pkg; do
+                [ -z "$pkg" ] && continue
+                echo "Unholding $pkg"
+                sudo apt-mark unhold "$pkg" || true
+            done <<< "$HELD_PACKAGES"
+            ;;
+        *)
+            echo "Leaving held packages unchanged."
+            echo "To unhold one package manually: sudo apt-mark unhold <package>"
+            ;;
+    esac
 fi
 
 echo "======================"
