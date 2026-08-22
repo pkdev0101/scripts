@@ -178,11 +178,11 @@ echo "[+] SMB signing required."
 # ==========================================================
 
 echo
-echo "[*] Enabling SMB3 encryption support..."
+echo "[*] Requiring SMB3 encryption..."
 
-set_global_setting "smb encrypt" "desired"
+set_global_setting "smb encrypt" "required"
 
-echo "[+] SMB encryption enabled where supported."
+echo "[+] SMB encryption required."
 
 # ==========================================================
 # DISABLE GUEST ACCESS IN EXISTING SHARES
@@ -556,6 +556,103 @@ else
 fi
 
 # ==========================================================
+# CONFIGURE UFW FOR SAMBA
+#
+# Safely opens the standard Samba service ports through UFW.
+# Uses the packaged "Samba" application profile when available.
+#
+# IMPORTANT:
+#   - Does NOT reset UFW.
+#   - Does NOT remove existing firewall rules.
+#   - Does NOT change default policies.
+#   - Does NOT open Samba if UFW is not installed.
+#
+# Standard Samba profile typically covers:
+#   137/udp
+#   138/udp
+#   139/tcp
+#   445/tcp
+# ==========================================================
+
+echo
+echo "[*] Configuring UFW for Samba..."
+
+if command -v ufw >/dev/null 2>&1; then
+
+    # Back up current UFW status for reference
+    UFW_BACKUP="/root/ufw-samba-status.$(date +%Y%m%d-%H%M%S).txt"
+    ufw status verbose > "$UFW_BACKUP" 2>&1 || true
+
+    echo "[+] Saved current UFW status:"
+    echo "    $UFW_BACKUP"
+
+    # Prefer the built-in application profile because it follows
+    # the distro's Samba port definition.
+    #
+    # Check both "Samba" and "samba" in case the local profile name
+    # differs by capitalization.
+    if ufw app info Samba >/dev/null 2>&1; then
+
+        if ufw allow Samba >/dev/null 2>&1; then
+            echo "[+] UFW 'Samba' application profile allowed."
+        else
+            echo "[!] Could not add UFW 'Samba' application profile."
+        fi
+
+    elif ufw app info samba >/dev/null 2>&1; then
+
+        if ufw allow samba >/dev/null 2>&1; then
+            echo "[+] UFW 'samba' application profile allowed."
+        else
+            echo "[!] Could not add UFW 'samba' application profile."
+        fi
+
+    else
+
+        echo "[!] Neither 'Samba' nor 'samba' UFW profile was found."
+        echo "[*] Adding standard Samba ports manually..."
+
+        ufw allow 137/udp >/dev/null 2>&1 || true
+        ufw allow 138/udp >/dev/null 2>&1 || true
+        ufw allow 139/tcp >/dev/null 2>&1 || true
+        ufw allow 445/tcp >/dev/null 2>&1 || true
+
+        echo "[+] Standard Samba ports added to UFW."
+
+    fi
+
+    # Reload only when UFW is already active.
+    # If inactive, the rules remain configured and will apply
+    # when UFW is enabled later.
+    if ufw status 2>/dev/null | grep -qi '^Status: active'; then
+
+        if ufw reload >/dev/null 2>&1; then
+            echo "[+] UFW reloaded."
+        else
+            echo "[!] UFW reload failed."
+        fi
+
+    else
+
+        echo "[!] UFW is currently inactive."
+        echo "[!] Samba rules were configured but UFW was not enabled."
+
+    fi
+
+    echo
+    echo "[*] Samba-related UFW rules:"
+    ufw status numbered 2>/dev/null | \
+        grep -Ei 'Samba|137|138|139|445' || \
+        echo "[!] No Samba rules displayed."
+
+else
+
+    echo "[!] UFW is not installed."
+    echo "[!] Skipping Samba firewall configuration."
+
+fi
+
+# ==========================================================
 # VALIDATE smb.conf
 # ==========================================================
 
@@ -673,6 +770,18 @@ else
 
     echo "$TLS_DIR not present."
 
+fi
+
+echo
+echo "---- UFW Samba Rules -------------------------------------"
+echo
+
+if command -v ufw >/dev/null 2>&1; then
+    ufw status numbered 2>/dev/null | \
+        grep -Ei 'Samba|137|138|139|445' || \
+        echo "No Samba-specific UFW rules displayed."
+else
+    echo "UFW not installed."
 fi
 
 echo
