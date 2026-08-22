@@ -1,3 +1,8 @@
+rary
+/
+firewall_repair_hardened.sh
+
+
 #!/usr/bin/env bash
 
 # ============================================================
@@ -116,6 +121,38 @@ backup_firewall() {
             2>/dev/null || true
 
         log "Backed up /etc/default/ufw"
+
+    fi
+
+
+    # --------------------------------------------------------
+    # hosts.deny
+    # --------------------------------------------------------
+
+    if [ -f /etc/hosts.deny ]; then
+
+        cp -a \
+            /etc/hosts.deny \
+            "$BACKUP_DIR/hosts.deny" \
+            2>/dev/null || true
+
+        log "Backed up /etc/hosts.deny"
+
+    fi
+
+
+    # --------------------------------------------------------
+    # UFW before.rules
+    # --------------------------------------------------------
+
+    if [ -f /etc/ufw/before.rules ]; then
+
+        cp -a \
+            /etc/ufw/before.rules \
+            "$BACKUP_DIR/before.rules" \
+            2>/dev/null || true
+
+        log "Backed up /etc/ufw/before.rules"
 
     fi
 
@@ -292,6 +329,76 @@ configure_ufw_defaults() {
     fi
 
 
+    # --------------------------------------------------------
+    # Additional UFW / host hardening
+    # --------------------------------------------------------
+
+    # Match the requested UFW configuration.
+    # WARNING: IPV6=no means UFW will not manage IPv6 rules.
+    # Only use this when IPv6 is intentionally disabled/not required.
+    if [ -f /etc/default/ufw ]; then
+
+        if grep -qE '^[[:space:]]*IPV6=' /etc/default/ufw; then
+            sed -Ei 's/^[[:space:]]*IPV6=.*/IPV6=no/' /etc/default/ufw
+        else
+            printf '\nIPV6=no\n' >> /etc/default/ufw
+        fi
+
+        log "Set /etc/default/ufw IPV6=no"
+
+    fi
+
+
+    # TCP Wrappers host deny rule requested by the hardening guide.
+    # Modern services may not use TCP Wrappers, but this keeps the
+    # requested configuration in place without duplicating the line.
+    if [ -f /etc/hosts.deny ]; then
+
+        if ! grep -qE '^[[:space:]]*ALL[[:space:]]*:[[:space:]]*ALL([[:space:]]|$)' /etc/hosts.deny; then
+            printf '\nALL: ALL\n' >> /etc/hosts.deny
+            log "Added ALL: ALL to /etc/hosts.deny"
+        else
+            log "/etc/hosts.deny already contains ALL: ALL"
+        fi
+
+    fi
+
+
+    # Add the requested custom chain declaration to the UFW filter table.
+    # Insert only once, directly after the first *filter line.
+    if [ -f /etc/ufw/before.rules ]; then
+
+        if ! grep -qF ':ufw-http-logdrop - [0:0]' /etc/ufw/before.rules; then
+
+            awk '
+                BEGIN { added=0 }
+                {
+                    print
+                    if (!added && $0 ~ /^[[:space:]]*\*filter[[:space:]]*$/) {
+                        print ":ufw-http-logdrop - [0:0]"
+                        added=1
+                    }
+                }
+            ' /etc/ufw/before.rules > /etc/ufw/before.rules.tmp
+
+            if grep -qF ':ufw-http-logdrop - [0:0]' /etc/ufw/before.rules.tmp; then
+                cat /etc/ufw/before.rules.tmp > /etc/ufw/before.rules
+                log "Added :ufw-http-logdrop - [0:0] to /etc/ufw/before.rules"
+            else
+                log "[WARNING] Could not find *filter table in /etc/ufw/before.rules"
+            fi
+
+            rm -f /etc/ufw/before.rules.tmp
+
+        else
+
+            log "/etc/ufw/before.rules already contains ufw-http-logdrop chain"
+
+        fi
+
+    fi
+
+
     log "Resetting existing UFW rules..."
 
     ufw --force reset \
@@ -328,9 +435,20 @@ configure_ufw_defaults() {
     # Logging
     # --------------------------------------------------------
 
-    ufw logging on \
+    log "Setting UFW logging level to HIGH..."
+
+    if ! ufw logging high \
         >>"$LOG" \
         2>&1
+    then
+
+        log "[WARNING] UFW logging HIGH failed; trying FULL..."
+
+        ufw logging full \
+            >>"$LOG" \
+            2>&1 || true
+
+    fi
 
 
     # --------------------------------------------------------
@@ -1019,7 +1137,10 @@ echo "  UFW:      ENABLED"
 echo "  Incoming: DENY"
 echo "  Outgoing: ALLOW"
 echo "  Routed:   DENY"
-echo "  Logging:  ON"
+echo "  Logging:  HIGH (FULL fallback)"
+echo "  UFW IPv6: DISABLED (IPV6=no)"
+echo "  hosts.deny: ALL: ALL"
+echo "  before.rules chain: ufw-http-logdrop"
 
 
 if [ -n "$SSH_PORTS" ]; then
