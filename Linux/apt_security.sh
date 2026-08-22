@@ -113,6 +113,205 @@ sudo grep -rniE 'AllowUnauthenticated[[:space:]]*"?true|AllowInsecureRepositorie
 echo "Any hits above are overridden by 99-security-hardening but should still be cleaned up by hand."
 
 echo "======================"
+echo "Scanning active APT repositories for unauthorized/suspicious entries"
+
+REPO_REPORT="$BACKUP/apt-repository-review.txt"
+SUSPICIOUS_REPO_REPORT="$BACKUP/apt-repository-suspicious.txt"
+THIRD_PARTY_REPO_REPORT="$BACKUP/apt-repository-third-party.txt"
+
+sudo sh -c ": > '$REPO_REPORT'"
+sudo sh -c ": > '$SUSPICIOUS_REPO_REPORT'"
+sudo sh -c ": > '$THIRD_PARTY_REPO_REPORT'"
+
+# ----------------------------------------------------------
+# Special case from the hardening checklist:
+# Kali bleeding-edge repository should not be present on a
+# normal Debian/Ubuntu workstation.
+#
+# Remove only when the file actually contains a Kali
+# bleeding-edge repository. This avoids deleting an unrelated
+# file merely because of its filename.
+# ----------------------------------------------------------
+
+BLEEDING_EDGE_FILE="/etc/apt/sources.list.d/bleeding-edge.list"
+
+if [ -f "$BLEEDING_EDGE_FILE" ]; then
+
+    if grep -qiE 'kali.*bleeding-edge|bleeding-edge.*kali|http\.kali\.org/kali.*kali-bleeding-edge' "$BLEEDING_EDGE_FILE"; then
+
+        echo "[HIGH] Kali bleeding-edge repository found:"
+        sudo nl -ba "$BLEEDING_EDGE_FILE" || true
+
+        sudo cp -a "$BLEEDING_EDGE_FILE" "$BACKUP/bleeding-edge.list.removed.bak"
+
+        sudo rm -f "$BLEEDING_EDGE_FILE"
+
+        echo "[REMOVED] $BLEEDING_EDGE_FILE"
+        echo "Backup saved as:"
+        echo "  $BACKUP/bleeding-edge.list.removed.bak"
+
+    else
+
+        echo "[REVIEW] $BLEEDING_EDGE_FILE exists but does not match the expected Kali bleeding-edge pattern."
+
+    fi
+
+fi
+
+# ----------------------------------------------------------
+# Determine the local distro so third-party repositories can
+# be called out without pretending the script knows the
+# competition README's authorized-repository list.
+# ----------------------------------------------------------
+
+DISTRO_ID=""
+DISTRO_LIKE=""
+
+if [ -r /etc/os-release ]; then
+    . /etc/os-release
+    DISTRO_ID="${ID:-}"
+    DISTRO_LIKE="${ID_LIKE:-}"
+fi
+
+echo "Detected distro: ${DISTRO_ID:-unknown} ${DISTRO_LIKE:+(like $DISTRO_LIKE)}"
+
+# ----------------------------------------------------------
+# Show EVERY active repository with file + line number.
+#
+# Supports both traditional .list entries and deb822 .sources
+# files. Comments are excluded.
+# ----------------------------------------------------------
+
+echo
+echo "---------------- ACTIVE APT REPOSITORIES ----------------"
+
+{
+    grep -RniE '^[[:space:]]*deb(-src)?[[:space:]]+' \
+        /etc/apt/sources.list /etc/apt/sources.list.d/*.list \
+        2>/dev/null || true
+
+    for source_file in /etc/apt/sources.list.d/*.sources; do
+        [ -f "$source_file" ] || continue
+
+        awk -v f="$source_file" '
+            /^[[:space:]]*#/ { next }
+            /^[[:space:]]*(Types|URIs|Suites|Components|Signed-By|Trusted|Allow-Insecure|Allow-Weak|Allow-Downgrade-To-Insecure):/ {
+                printf "%s:%d:%s\n", f, NR, $0
+            }
+        ' "$source_file"
+    done
+} | tee "$REPO_REPORT"
+
+echo
+echo "Full active repository list:"
+echo "  $REPO_REPORT"
+
+# ----------------------------------------------------------
+# High-confidence suspicious repository indicators.
+# These are CANDIDATES for unauthorized repos, not proof.
+# ----------------------------------------------------------
+
+echo
+echo "------------- SUSPICIOUS REPOSITORY CANDIDATES -----------"
+
+{
+    grep -RniEi \
+        'kali|kali-rolling|kali-bleeding-edge|bleeding-edge|parrot|blackarch|pentoo|backbox|rolling|unstable|experimental|\[trusted[[:space:]]*=[[:space:]]*yes|allow-insecure|allow-weak|allow-downgrade-to-insecure' \
+        /etc/apt/sources.list /etc/apt/sources.list.d \
+        2>/dev/null || true
+} | tee "$SUSPICIOUS_REPO_REPORT"
+
+if [ ! -s "$SUSPICIOUS_REPO_REPORT" ]; then
+    echo "No obvious high-risk repository strings found."
+fi
+
+echo
+echo "Suspicious repository report:"
+echo "  $SUSPICIOUS_REPO_REPORT"
+
+# ----------------------------------------------------------
+# Third-party repository review.
+#
+# On Ubuntu, flag active repos that are not Ubuntu archive /
+# security mirrors. On Debian, flag active repos that are not
+# Debian archive/security mirrors.
+#
+# This does NOT remove them because legitimate third-party
+# software repositories may be required by the scenario.
+# ----------------------------------------------------------
+
+echo
+echo "---------------- THIRD-PARTY REPOSITORIES ----------------"
+
+if [[ "$DISTRO_ID" == "ubuntu" || "$DISTRO_LIKE" == *ubuntu* ]]; then
+
+    grep -RniE '^[[:space:]]*deb(-src)?[[:space:]]+' \
+        /etc/apt/sources.list /etc/apt/sources.list.d/*.list \
+        2>/dev/null |
+    grep -Eiv \
+        'archive\.ubuntu\.com|security\.ubuntu\.com|ports\.ubuntu\.com|old-releases\.ubuntu\.com' \
+        | tee "$THIRD_PARTY_REPO_REPORT" || true
+
+elif [[ "$DISTRO_ID" == "debian" || "$DISTRO_LIKE" == *debian* ]]; then
+
+    grep -RniE '^[[:space:]]*deb(-src)?[[:space:]]+' \
+        /etc/apt/sources.list /etc/apt/sources.list.d/*.list \
+        2>/dev/null |
+    grep -Eiv \
+        'deb\.debian\.org|security\.debian\.org|archive\.debian\.org' \
+        | tee "$THIRD_PARTY_REPO_REPORT" || true
+
+else
+
+    echo "Unknown distro family; review the complete repository list manually."
+
+fi
+
+# Also display deb822 .sources URIs that are third-party.
+for source_file in /etc/apt/sources.list.d/*.sources; do
+    [ -f "$source_file" ] || continue
+
+    while IFS= read -r line; do
+        case "$DISTRO_ID:$DISTRO_LIKE" in
+            ubuntu:*|*:*\ ubuntu*)
+                echo "$line" | grep -Eqi \
+                    'archive\.ubuntu\.com|security\.ubuntu\.com|ports\.ubuntu\.com|old-releases\.ubuntu\.com' \
+                    && continue
+                ;;
+            debian:*|*:*\ debian*)
+                echo "$line" | grep -Eqi \
+                    'deb\.debian\.org|security\.debian\.org|archive\.debian\.org' \
+                    && continue
+                ;;
+        esac
+
+        printf "%s\n" "$line" | tee -a "$THIRD_PARTY_REPO_REPORT"
+
+    done < <(
+        awk -v f="$source_file" '
+            /^[[:space:]]*#/ { next }
+            /^[[:space:]]*URIs:/ {
+                printf "%s:%d:%s\n", f, NR, $0
+            }
+        ' "$source_file"
+    )
+done
+
+if [ ! -s "$THIRD_PARTY_REPO_REPORT" ]; then
+    echo "No third-party repository candidates found."
+fi
+
+echo
+echo "Third-party repository report:"
+echo "  $THIRD_PARTY_REPO_REPORT"
+
+echo
+echo "IMPORTANT:"
+echo "  A third-party repository is not automatically unauthorized."
+echo "  Compare the entries above with the README / authorized-software list."
+echo "  The script only auto-removes the exact Kali bleeding-edge case above."
+
+echo "======================"
 echo "Checking repository sources for insecure entries"
 echo "--- Non-HTTPS repos ---"
 sudo grep -rniE '^\s*deb(-src)?\s+http://' /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null
@@ -421,6 +620,12 @@ if [ "$PERM_COUNT" -gt 0 ]; then
     echo
 fi
 echo "$BAR"
+
+echo
+echo "APT repository review files:"
+echo "  All active repositories:     $REPO_REPORT"
+echo "  Suspicious candidates:       $SUSPICIOUS_REPO_REPORT"
+echo "  Third-party candidates:      $THIRD_PARTY_REPO_REPORT"
 
 # ----------------------------------------------------------------------
 # Offer to show, per file, what actually changed vs. the original file
