@@ -278,6 +278,83 @@ Check files:
 
 Do sources management via `/etc/apt/sources.list`.
 Do configurations via `/etc/apt/apt.conf.d/*`.
+
+### APT Repository Review and Removal
+
+Before updating packages, list every active APT repository and compare it with the README / authorized software list.
+
+```bash
+# Traditional .list repositories
+grep -RniE '^[[:space:]]*deb(-src)?[[:space:]]+' \
+  /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null
+
+# Show files in sources.list.d
+ls -la /etc/apt/sources.list.d/
+```
+
+Look specifically for suspicious or unexpected repositories:
+
+```bash
+grep -RniEi 'kali|bleeding-edge|parrot|blackarch|pentoo|backbox|rolling|unstable|experimental|trusted=yes' \
+  /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null
+```
+
+If an unauthorized repository has its own `.list` file, back it up and remove it:
+
+```bash
+sudo cp -a /etc/apt/sources.list.d/REPO_NAME.list /root/REPO_NAME.list.bak
+sudo rm /etc/apt/sources.list.d/REPO_NAME.list
+sudo apt update
+```
+
+For a `.sources` file:
+
+```bash
+sudo cp -a /etc/apt/sources.list.d/REPO_NAME.sources /root/REPO_NAME.sources.bak
+sudo rm /etc/apt/sources.list.d/REPO_NAME.sources
+sudo apt update
+```
+
+For the Kali bleeding-edge example:
+
+```bash
+sudo cp -a /etc/apt/sources.list.d/bleeding-edge.list /root/bleeding-edge.list.bak
+sudo rm /etc/apt/sources.list.d/bleeding-edge.list
+sudo apt update
+```
+
+If the unauthorized repository is a line inside `/etc/apt/sources.list`, first find the exact line:
+
+```bash
+grep -nEi 'kali|bleeding-edge|parrot|blackarch|trusted=yes' /etc/apt/sources.list
+```
+
+Then edit the file and remove or comment only the unauthorized repository line:
+
+```bash
+sudo nano /etc/apt/sources.list
+sudo apt update
+```
+
+If you want to disable a repository without deleting it, rename the file so APT will not load it:
+
+```bash
+sudo mv /etc/apt/sources.list.d/REPO_NAME.list \
+  /etc/apt/sources.list.d/REPO_NAME.list.disabled
+sudo apt update
+```
+
+After removing a repository, verify that it is gone:
+
+```bash
+grep -RniE '^[[:space:]]*deb(-src)?[[:space:]]+' \
+  /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null
+
+sudo apt update
+```
+
+**Important:** A third-party repository is not automatically unauthorized. Compare it with the README before deleting it. Remove the repository entry first; do not automatically delete packages or files that came from it unless the scenario confirms they are unauthorized.
+
 Also install the `unattended-upgrades` package. This package is installed by default on Ubuntu, but not on Mint. Run the commands below to do so.
 
 ```bash
