@@ -1,126 +1,194 @@
-# Ubuntu and MintOS Gameplan
+Ubuntu and MintOS Gameplan
 
-## Table of Contents
-- [Ubuntu and MintOS Gameplan](#ubuntu-and-mintos-gameplan)
-  - [Table of Contents](#table-of-contents)
-  - [MISC: Report From Each Round](#misc-report-from-each-round)
-    - [Qual Round Report](#qual-round-report)
-    - [Qual Round Report](#qual-round-report-1)
-  - [MISC: Securing New Services](#misc-securing-new-services)
-  - [WAY BEFORE IMAGE](#way-before-image)
-  - [Connectivity, Opening image, TeamID, README, \& FQs](#connectivity-opening-image-teamid-readme--fqs)
-  - [Setup](#setup)
-    - [Check Alias](#check-alias)
-    - [Reinsall Core Utilities](#reinsall-core-utilities)
-  - [Users](#users)
-  - [Groups](#groups)
-  - [Systemctl Policies](#systemctl-policies)
-  - [Browser](#browser)
-    - [Firefox](#firefox)
-    - [Google Chrome](#google-chrome)
-  - [Firewall](#firewall)
-  - [Sudo](#sudo)
-  - [APT](#apt)
-    - [Update the Kernel](#update-the-kernel)
-    - [Packages](#packages)
-  - [Authentication \& Limits](#authentication--limits)
-  - [Crontabs](#crontabs)
-  - [Backdoors](#backdoors)
-  - [Systemd](#systemd)
-  - [Services](#services)
-    - [Custom services](#custom-services)
-  - [Critical Services](#critical-services)
-    - [SSH](#ssh)
-    - [vsftpd](#vsftpd)
-    - [proftpd](#proftpd)
-    - [Pureftpd](#pureftpd)
-    - [Samba](#samba)
-    - [Apache](#apache)
-    - [NGINX](#nginx)
-    - [MySQL](#mysql)
-    - [Postgresql](#postgresql)
-    - [Dropbear](#dropbear)
-    - [Squid](#squid)
-  - [PHP](#php)
-  - [MongoDB](#mongodb)
-  - [File Perms](#file-perms)
-    - [SUID/SGIDs](#suidsgids)
-    - [Capabilities](#capabilities)
-    - [Extended ACLs](#extended-acls)
-    - [Sticky bits](#sticky-bits)
-  - [Kernel Modules](#kernel-modules)
-  - [GDM](#gdm)
-  - [PAM](#pam)
-  - [GRUB](#grub)
-  - [Audit Policies](#audit-policies)
-  - [Mounting](#mounting)
-  - [File Removal](#file-removal)
-  - [Final Points](#final-points)
-    - [Last Resort](#last-resort)
-  - [Last Ditch](#last-ditch)
+Table of Contents
 
-## MISC: Report From Each Round
+Ubuntu and MintOS Gameplan
 
-### Qual Round Report
+Table of Contents
 
-**<u>Linux</u>**
+MISC: Report From Each Round
 
-- Mostly, we did fine
-- We missed an `unattened-upgrades` vuln
-  - Script Error
-  - This is now fixed
+Qual Round Report
 
-### Qual Round Report
+Qual Round Report
 
-- We did well
-- 4pts below the highest Ubuntu score
-- 90pts overall
-- Script Mistake
-  - The Script did not do updates
-  - Later scripts caught the issue
-  - Most likely, the script was acsidently asked to not do updates
+MISC: Securing New Services
 
-## MISC: Securing New Services
+WAY BEFORE IMAGE
+
+Connectivity, Opening image, TeamID, README, & FQs
+
+Setup
+
+Check Alias
+
+Reinsall Core Utilities
+
+Users
+
+Groups
+
+Systemctl Policies
+
+Browser
+
+Firefox
+
+Google Chrome
+
+Firewall
+
+Sudo
+
+APT
+
+Update the Kernel
+
+Packages
+
+Authentication & Limits
+
+Crontabs
+
+Backdoors
+
+Systemd
+
+Services
+
+Custom services
+
+Critical Services
+
+SSH
+
+vsftpd
+
+proftpd
+
+Pureftpd
+
+Samba
+
+Apache
+
+NGINX
+
+MySQL
+
+Postgresql
+
+Dropbear
+
+Squid
+
+PHP
+
+MongoDB
+
+File Perms
+
+SUID/SGIDs
+
+Capabilities
+
+Extended ACLs
+
+Sticky bits
+
+Kernel Modules
+
+GDM
+
+PAM
+
+GRUB
+
+Audit Policies
+
+Mounting
+
+File Removal
+
+Final Points
+
+Last Resort
+
+Last Ditch
+
+MISC: Report From Each Round
+
+Qual Round Report
+
+<u>Linux</u>
+
+Mostly, we did fine
+
+We missed an unattened-upgrades vuln
+
+Script Error
+
+This is now fixed
+
+Qual Round Report
+
+We did well
+
+4pts below the highest Ubuntu score
+
+90pts overall
+
+Script Mistake
+
+The Script did not do updates
+
+Later scripts caught the issue
+
+Most likely, the script was acsidently asked to not do updates
+
+MISC: Securing New Services
 
 This section is unordered. If you are just starting the image, refer to it later.
 
-1. Ask ChatGPT: `what's the linux package name for "abc ftp service"`
-    eg. `abcftpd`
-2. Ask ChatGPT: `what's the config file for "abcftpd"`
-    eg. `/etc/abcftpd.conf`
-3. Ask ChatGPT: `what's the default settings for /etc/abcftpd.conf`, or google search the default config file for /etc/abcftpd.conf
-    eg. `https://www.google.com/search?q=abcftpd+default+config`
-4. Compare the default config file with the current config file
-    ```bash
-    diff --color /etc/abcftpd.conf ./abcftpd.conf.default
-    ```
-5. Modify or overwrite the current config file
-    ```bash
-    cp -f /etc/abcftpd.conf /etc/abcftpd.conf.save
-    cp -f ./abcftpd.conf.default /etc/abcftpd.conf
-    ```
-6. Ask ChatGPT: `how to secure directives in /etc/abcftpd.conf`
-    update the config file according to the answer
+Ask ChatGPT: what's the linux package name for "abc ftp service"
+eg. abcftpd
 
-If the service is custom, check the [Custom Services](#custom-services) section.
+Ask ChatGPT: what's the config file for "abcftpd"
+eg. /etc/abcftpd.conf
 
-## WAY BEFORE IMAGE
+Ask ChatGPT: what's the default settings for /etc/abcftpd.conf, or google search the default config file for /etc/abcftpd.conf
+eg. https://www.google.com/search?q=abcftpd+default+config
+
+Compare the default config file with the current config file
+
+diff --color /etc/abcftpd.conf ./abcftpd.conf.default
+
+Modify or overwrite the current config file
+
+cp -f /etc/abcftpd.conf /etc/abcftpd.conf.save
+cp -f ./abcftpd.conf.default /etc/abcftpd.conf
+
+Ask ChatGPT: how to secure directives in /etc/abcftpd.conf
+update the config file according to the answer
+
+If the service is custom, check the Custom Services section.
+
+WAY BEFORE IMAGE
+
 Look at the vulnerability categories, try to figure out where vulns might be (e.g. sysctl, file perms)
 
-
-## Connectivity, Opening image, TeamID, README, & FQs
+Connectivity, Opening image, TeamID, README, & FQs
 
 This is self-explanitory.
 
-## Setup
+Setup
 
 First and foremost, read the README, and do as many FQs as possible.
 
-### Check Alias
+Check Alias
 
 Run the commands and make sure there is nothing funny:
 
-```bash
 #!/bin/bash
 alias  # List aliases
 unalias -a  # Clear all aliases
@@ -128,134 +196,141 @@ ls -la /usr/local/bin  # List local binaries
 ls -la /usr/local/sbin  # ...
 lsattr -r / | grep '-i-'  # List imutable files
 lsattr -r / | grep '-a-'  # List append only files
-```
 
-### Reinsall Core Utilities
+Reinsall Core Utilities
 
-Reinstalling core utilities will ensure that basic utilities such as `/bin/false` or `/bin/bash` have the correct contents. Run the command below as root.
+Reinstalling core utilities will ensure that basic utilities such as /bin/false or /bin/bash have the correct contents. Run the command below as root.
 
-```bash
 apt install --reinstall coreutils
-```
 
-## Users
+Users
 
 This includes:
 
-- Password Policies
-  - `libpam-pwquality` & `/etc/security/pwquality.conf`
-  - Use `chage` & `chpasswd`
-  - sudo chage -M 90 <user>
-- UIDs
-  - Make sure it's a valid ID
-  - Make sure it's not `0`
-  - Make sure there are no duplicates
-- GIDs
-  - Same as UIDs
-- GECOS
-  - Make sure that the GECOS feild does not contain bad info
-  - It's best to clear the GECOS
-- Home Directory
-  - `/root` for `root` user
-  - `/home/<username>` for non-system users
-  - Use the `mkhomedir_helper` command to create a home directory
-  - Default home directory contents are in `/etc/skell`
-- Login shell
-  - For system users other than root: any non-valid login shell
-  - For non-system users: `/bin/bash` or `/bin/sh`
-  - For `root` user: `/bin/bash`
+Password Policies
 
-## Groups
+libpam-pwquality & /etc/security/pwquality.conf
+
+Use chage & chpasswd
+
+sudo chage -M 90 <user>
+
+UIDs
+
+Make sure it's a valid ID
+
+Make sure it's not 0
+
+Make sure there are no duplicates
+
+GIDs
+
+Same as UIDs
+
+GECOS
+
+Make sure that the GECOS feild does not contain bad info
+
+It's best to clear the GECOS
+
+Home Directory
+
+/root for root user
+
+/home/<username> for non-system users
+
+Use the mkhomedir_helper command to create a home directory
+
+Default home directory contents are in /etc/skell
+
+Login shell
+
+For system users other than root: any non-valid login shell
+
+For non-system users: /bin/bash or /bin/sh
+
+For root user: /bin/bash
+
+Groups
 
 Remember to set a password for all groups.
-Remember to configure group administrators via `/etc/gshadow`.
+Remember to configure group administrators via /etc/gshadow.
 Make sure that there are no bad groups, and that all good groups have a valid GID.
 Run:
 
-```bash
 grep ":0:" /etc/group
-```
 
 This will search for groups with root permissions.
 
-Both the `adm` and `sudo` groups should contain all authorized admins. The `adm` group should also contain the `syslog` user. No other user should be present in `adm` or `sudo` groups.
+Both the adm and sudo groups should contain all authorized admins. The adm group should also contain the syslog user. No other user should be present in adm or sudo groups.
 
-## Systemctl Policies
+Systemctl Policies
 
-Check files: `/etc/systctl.conf` & `/etc/sysctl.d/*`
-Put hardened configurations into `/etc/sysctl.d/99custom` (perminant change) or use `sysctl -w cat.set=val` (change until next reboot)
+Check files: /etc/systctl.conf & /etc/sysctl.d/*
+Put hardened configurations into /etc/sysctl.d/99custom (perminant change) or use sysctl -w cat.set=val (change until next reboot)
 Run the script to apply settings.
 
-Add configs to `/etc/systctl.conf`
-```
+Add configs to /etc/systctl.conf
+
 net.ipv4.tcp_syn_retries=5
 net.ipv4.tcp_synack_retries=3
-```
 
-## Browser
+Browser
 
 For unknown browsers:
 
-- Reset settings
-  - This includes clearing extentions
-- Configure basic settings
-- Configure advanced settings (if any)
+Reset settings
 
-For Chromium-based browsers, you can do something simmilar to what you do for [Google Chrome](#google-chrome)
+This includes clearing extentions
 
-### Firefox
+Configure basic settings
+
+Configure advanced settings (if any)
+
+For Chromium-based browsers, you can do something simmilar to what you do for Google Chrome
+
+Firefox
 
 Reset Firefox settings
 
-```
 ... --> Help --> More Troubleshooting Information --> Reset Firefox
-```
 
-Go to Firefox settings (`about:settings`) and configure manual settings there.
+Go to Firefox settings (about:settings) and configure manual settings there.
 Run the script to make sure advanced firefox settings are confiured.
-Check `about:config` to make sure it works.
-If the script fails, you will need to configure firefox settings manually through `about:config`.
+Check about:config to make sure it works.
+If the script fails, you will need to configure firefox settings manually through about:config.
 
-### Google Chrome
+Google Chrome
 
-Configs are usually stored in `~/.config/google-chrome`
+Configs are usually stored in ~/.config/google-chrome
 USE GUI DO NOT RECOMMEND EDITING ABOVE FILE UNLESS YOU KNOW WHAT YOU ARE DOING
-Reset settings in `chrome://settings`.
+Reset settings in chrome://settings.
 Configure Privacy & Security settings.
-Check for malitious chrome extentions in `chrome://extentions`
-Look in `chrome://flags` for expirimental settings. Many custom Chrome settings that you have to set are found over here.
+Check for malitious chrome extentions in chrome://extentions
+Look in chrome://flags for expirimental settings. Many custom Chrome settings that you have to set are found over here.
 Chrome allows for Strict-Origin-Isolation - 3
-In `chrome://flags`, search for `strict` and find `strict-origin-isolation` and enable it
+In chrome://flags, search for strict and find strict-origin-isolation and enable it
 Chrome Settings > Privacy and Security > Site Settings > Pop-ups and Redirects > Block Pop-ups and Redirects
 
-## Firewall
+Firewall
 
-```bash
 apt install ufw
-```
 
-Insert into `/etc/ufw/before.rules`:
+Insert into /etc/ufw/before.rules:
 
-```ignore
 :ufw-http-logdrop - [0:0]
-```
 
-Host configuration security (insert into `/etc/hosts.deny`):
+Host configuration security (insert into /etc/hosts.deny):
 
-```
 ALL: ALL
-```
 
-Or, do `apt install gufw` and set via UI of `gufw`
-In `/etc/default/ufw`:
+Or, do apt install gufw and set via UI of gufw
+In /etc/default/ufw:
 
-```properties
 IPV6=no
-```
 
 Use this:
 
-```bash
 #!/bin/bash
 # Run as root
 ufw enable
@@ -263,24 +338,83 @@ nano /etc/default/ufw  # Set IPv6=no
 ufw logging high
 # If the above command dosent give points
 ufw logging full
-```
 
-## Sudo
+Sudo
 
-Use the `visudo -f <file> command`. The default file is `/etc/sudoers`.
+Use the visudo -f <file> command. The default file is /etc/sudoers.
 Check files:
 
-- `/etc/sudoers`
-- `/etc/sudoers.d/*`
-- `/etc/sudo.conf`
+/etc/sudoers
 
-## APT
+/etc/sudoers.d/*
 
-Do sources management via `/etc/apt/sources.list`.
-Do configurations via `/etc/apt/apt.conf.d/*`.
-Also install the `unattended-upgrades` package. This package is installed by default on Ubuntu, but not on Mint. Run the commands below to do so.
+/etc/sudo.conf
 
-```bash
+APT
+
+Do sources management via /etc/apt/sources.list.
+Do configurations via /etc/apt/apt.conf.d/*.
+
+APT Repository Review and Removal
+
+Before updating packages, list every active APT repository and compare it with the README / authorized software list.
+
+# Traditional .list repositories
+grep -RniE '^[[:space:]]*deb(-src)?[[:space:]]+' \
+  /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null
+
+# Show files in sources.list.d
+ls -la /etc/apt/sources.list.d/
+
+Look specifically for suspicious or unexpected repositories:
+
+grep -RniEi 'kali|bleeding-edge|parrot|blackarch|pentoo|backbox|rolling|unstable|experimental|trusted=yes' \
+  /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null
+
+If an unauthorized repository has its own .list file, back it up and remove it:
+
+sudo cp -a /etc/apt/sources.list.d/REPO_NAME.list /root/REPO_NAME.list.bak
+sudo rm /etc/apt/sources.list.d/REPO_NAME.list
+sudo apt update
+
+For a .sources file:
+
+sudo cp -a /etc/apt/sources.list.d/REPO_NAME.sources /root/REPO_NAME.sources.bak
+sudo rm /etc/apt/sources.list.d/REPO_NAME.sources
+sudo apt update
+
+For the Kali bleeding-edge example:
+
+sudo cp -a /etc/apt/sources.list.d/bleeding-edge.list /root/bleeding-edge.list.bak
+sudo rm /etc/apt/sources.list.d/bleeding-edge.list
+sudo apt update
+
+If the unauthorized repository is a line inside /etc/apt/sources.list, first find the exact line:
+
+grep -nEi 'kali|bleeding-edge|parrot|blackarch|trusted=yes' /etc/apt/sources.list
+
+Then edit the file and remove or comment only the unauthorized repository line:
+
+sudo nano /etc/apt/sources.list
+sudo apt update
+
+If you want to disable a repository without deleting it, rename the file so APT will not load it:
+
+sudo mv /etc/apt/sources.list.d/REPO_NAME.list \
+  /etc/apt/sources.list.d/REPO_NAME.list.disabled
+sudo apt update
+
+After removing a repository, verify that it is gone:
+
+grep -RniE '^[[:space:]]*deb(-src)?[[:space:]]+' \
+  /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null
+
+sudo apt update
+
+Important: A third-party repository is not automatically unauthorized. Compare it with the README before deleting it. Remove the repository entry first; do not automatically delete packages or files that came from it unless the scenario confirms they are unauthorized.
+
+Also install the unattended-upgrades package. This package is installed by default on Ubuntu, but not on Mint. Run the commands below to do so.
+
 #!/bin/bash
 # Install unattended-upgrades
 apt install unattended-upgrades
@@ -288,68 +422,59 @@ apt install unattended-upgrades
 systemctl unmask unattened-upgrades
 systemctl enable unattended-upgrades
 systemctl start unattended-upgrades
-```
 
 Hardened APT settings:
 
-```properties
 Unattended-Upgrade::Verbose "true";
-```
-```
+
 #/etc/apt/apt.conf.d/50unattended-upgrades
 Acquire::AllowDowngradeToInsecureRepositories "false";
-```
 
-### Update the Kernel
+Update the Kernel
 
 Chrome Settings > Privacy and Security > Site Settings > Pop-ups and Redirects > Block Pop-ups and Redirects
 First, click on the menu and search for "Update Manager." Launch the application. Navigate to View → Linux Kernels. Select the latest kernel version marked as "Recommended" (that version will be more stable), and then click "Install."
 
-### Packages
+Packages
 
-Before any other step of package management, make sure APT is working. Run `software-properties-gtk` in APT is broken to inspect the issue.
+Before any other step of package management, make sure APT is working. Run software-properties-gtk in APT is broken to inspect the issue.
 
 Run the commands:
 
-```bash
 #!/bin/bash
 apt-mark showhold
 apt-mark unhold "package"
-```
 
 Make sure there are no held packages, as theese packages will not update.
 
 Run the commands:
 
-```bash
 #!/bin/bash
 apt-mark showmanual
 dpkg -l | grep "keyword"
 snap list --all  # Ubuntu only, not for MintOS
 flatpak list # MintOS only, not Ubuntu
-```
 
-Check for a list of keywords on the [CyberAegis Wiki](https://wiki.cyberaegis.tech/linux/checklist).
+Check for a list of keywords on the CyberAegis Wiki.
 Remove bad packages.
 Run the commands:
 
-```bash
 #!/bin/bash
 apt update
 apt upgrade
-```
 
 This will update all application on your system.
 
-## Authentication & Limits
+Authentication & Limits
 
-The 3 key files here are: 
+The 3 key files here are:
 
-- `/etc/login.defs`
-- `/etc/security/pwquality.conf`
-- `/etc/security/limits.conf`
+/etc/login.defs
 
-```properties
+/etc/security/pwquality.conf
+
+/etc/security/limits.conf
+
 # /etc/login.defs settings
 PASS_MAX_DAYS 90
 PASS_MIN_DAYS 7
@@ -357,119 +482,133 @@ PASS_WARN_DAYS 14
 UMASK 077
 LOG_OK_LOGINS yes
 ENCRYPT_METHOD YESCRYPT
-```
 
-```properties
 # /etc/security/pwquality.conf settings
 usercheck=1
 dictcheck=1
 enforcing=1
 gecoscheck=1
 maxrepeat=3
-```
 
-```toml
 # /etc/limits.conf settings
 * hard core 0
 * hard maxlogins 10
-```
 
-## Crontabs
+Crontabs
 
 Run the following commands to search for malitious crontabs:
 
-```bash
 nano /etc/crontab
 nano /etc/anacrontab
 nano /etc/cron.*/*
 nano /var/spool/cron/crontabs/*
-```
 
-## Backdoors
+Backdoors
 
-Use things such as `ps` `top` `ss` `netstat`
+Use things such as ps top ss netstat
 If you find a backdoor such as this one:
 
-```ignore
 0 6 * * * /usr/bin/nc -l -p 1234
-```
 
 then:
 
-- Remove the line in the file. If there was no other non-malitious line in the file then remove the file itself
-- Remove the binary (in the example above, it's `/usr/bin/nc`)
-- Remove any malitious packages that the binary was installed from (ex. `netcat-traditional`)
-- Block and close the port (ex. `ufw deny 1234`)
+Remove the line in the file. If there was no other non-malitious line in the file then remove the file itself
 
-## Systemd
+Remove the binary (in the example above, it's /usr/bin/nc)
 
-Check `/etc/systemd/system/` for any bad services. Remove bad services.
+Remove any malitious packages that the binary was installed from (ex. netcat-traditional)
+
+Block and close the port (ex. ufw deny 1234)
+
+Systemd
+
+Check /etc/systemd/system/ for any bad services. Remove bad services.
 Remove bad user services.
-Check configuration files for Systemd. They are located at `/etc/systemd/*.conf`
+Check configuration files for Systemd. They are located at /etc/systemd/*.conf
 
-For `/etc/systemd/logind.conf`:
+For /etc/systemd/logind.conf:
 
-```properties
 KillUserProcesses=yes
-```
 
-For `/etc/systemd/journald.conf`:
+For /etc/systemd/journald.conf:
 
-```properties
 RestrictAccess=yes
-```
 
-## Services
+Services
 
-First, run the `service --status-all` command.
+First, run the service --status-all command.
 
-- Start the `apparmor` service
-  - Check GRUB BOOT Parmaeters if the service is not starting
-- Start & Install the `fail2ban` service
-- Start & Install the `auditd` service
-- Stop the `apport` service
-  - Go to `/etc/default/apport` and set `enabled=0`
+Start the apparmor service
 
-### Custom services
+Check GRUB BOOT Parmaeters if the service is not starting
 
-Custom services will most likely be running via `/etc/systemd/system/`. Open the service file and find the source code.
+Start & Install the fail2ban service
 
-- Make sure the service is running under the proper user
-- Make sure the service is on the proper runmode (NO DEBUGY)
-- Make sure the service does not leak passwords in the source code
-- Make sure the source code has 644 permissions
-- Make sure the service does not leak sensitive info or files
+Start & Install the auditd service
 
-## Critical Services
+Stop the apport service
+
+Go to /etc/default/apport and set enabled=0
+
+Custom services
+
+Custom services will most likely be running via /etc/systemd/system/. Open the service file and find the source code.
+
+Make sure the service is running under the proper user
+
+Make sure the service is on the proper runmode (NO DEBUGY)
+
+Make sure the service does not leak passwords in the source code
+
+Make sure the source code has 644 permissions
+
+Make sure the service does not leak sensitive info or files
+
+Critical Services
 
 Make sure to add Critical Services configs here.
-If there are custom services, see [that section](#custom-services).
+If there are custom services, see that section.
 
 Below are general rules for critical service files:
 
-- Make sure only certian users are allowed to log onto the service
-  - Disallow root
-  - Disallow anonymous users
-- Make sure strict modes are enabled (if they/it exists)
-- Make sure that logging is enabled on the MAXIMUM level
-- Enable TLS1.3 as the only cipher that can be used
-- Disable debug more or any debug information
-  - This includes disallowing the version number from being displayed, etc.
-- Disable any unesisary/vulnerable authentication methods
-- Disable malitious functions
-- Limit files that will be handled/run by the service to files that DO NOT sound suspitious
-- Secure users for the service (if applicable)
-  - Remove unauthorised users
-  - Add authorised users
-  - Set secure passwords
-- If the service runs on a port, make sure it is not the default port that the service normally runs on
+Make sure only certian users are allowed to log onto the service
 
-Check the [Table of Contents](#table-of-contents) for all critical services that are listed.
+Disallow root
 
-Link to the [next section](#file-perms) (Currently [File Perms](#file-perms)).
+Disallow anonymous users
 
-### SSH
-```properties
+Make sure strict modes are enabled (if they/it exists)
+
+Make sure that logging is enabled on the MAXIMUM level
+
+Enable TLS1.3 as the only cipher that can be used
+
+Disable debug more or any debug information
+
+This includes disallowing the version number from being displayed, etc.
+
+Disable any unesisary/vulnerable authentication methods
+
+Disable malitious functions
+
+Limit files that will be handled/run by the service to files that DO NOT sound suspitious
+
+Secure users for the service (if applicable)
+
+Remove unauthorised users
+
+Add authorised users
+
+Set secure passwords
+
+If the service runs on a port, make sure it is not the default port that the service normally runs on
+
+Check the Table of Contents for all critical services that are listed.
+
+Link to the next section (Currently File Perms).
+
+SSH
+
 # This is the sshd dserver system-wide configuration file.  See
 # sshd_config(5) for more information.
 
@@ -614,24 +753,20 @@ LogLevel VERBOSE
 IgnoreRhosts yes
 Port 2345
 PubkeyAuthentication yes
-```
 
 Also remember to check for SSH keys.
 Consult the README for who should have keys, and set key permissions.
 
-```bash
 #!/bin/bash
 find /home/*/.ssh/ -type f
 find /root/.ssh/ -type f
 chmod 600 /etc/ssh/*key*
 chmod 644 /etc/ssh/*key.pub
-```
 
-[Back to Critical Services](#critical-services)
+Back to Critical Services
 
-### vsftpd
+vsftpd
 
-```properties
 # VSFTPD -- Hardened configeration
 anonymous_enable=NO
 chroot_local_user=YES
@@ -664,13 +799,11 @@ force_local_logins_ssl=YES
 # SSL/TLS Configuration
 rsa_cert_file=/etc/ssl/certs/vsftpd.pem
 rsa_private_key_file=/etc/ssl/private/vsftpd.key
-```
 
-[Back to Critical Services](#critical-services)
+Back to Critical Services
 
-### proftpd
+proftpd
 
-```properties
 # Basic Server Setup
 ServerName "ProFTPD Server"
 ServerType standalone
@@ -726,13 +859,11 @@ TimeoutIdle 1200
   BanOnEvent MaxLoginAttempts 2/00:10:00
   BanOnEvent MaxClientsPerHost 2/00:10:00
 </IfModule>
-```
 
-[Back to Critical Services](#critical-services)
+Back to Critical Services
 
-### Pureftpd
+Pureftpd
 
-```properties
 # Basic Server Configuration
 # ---------------------------
 # Run Pure-FTPd as a standalone service (default)
@@ -800,22 +931,18 @@ MaxLoginAttempts          3
 
 # Automatic banning of IPs that fail multiple logins
 # Pure-FTPd does not have native ban support, so use Fail2Ban for extra security.
-```
 
-[Back to Critical Services](#critical-services)
+Back to Critical Services
 
-### Samba
+Samba
 
 Make sure that all shared paths have proper permissions.
 To find shared file paths:
 
-```bash
 grep -i "path" /etc/samba/smb.conf
-```
 
 For every SAMBA path:
 
-```bash
 #!/bin/bash
 # For directories
 chmod -R 644 /srv/whatevershare
@@ -823,9 +950,7 @@ chmod 755 /srv/whatevershare
 
 # For files
 chmod 644 /srv/whatevershare
-```
 
-```properties
 # CHATGPT ++
 
 # Global Settings
@@ -884,13 +1009,11 @@ chmod 644 /srv/whatevershare
    browseable = yes                 # Make share visible
    guest ok = yes                   # Allow guest access
 
-```
 
-[Back to Critical Services](#critical-services)
+Back to Critical Services
 
-### Apache
+Apache
 
-```properties
 # CHATGPT++
 
 # Global Server Settings
@@ -943,14 +1066,13 @@ CustomLog ${APACHE_LOG_DIR}/access.log combined
 Header always set X-Frame-Options "SAMEORIGIN"
 Header always set X-XSS-Protection "1; mode=block"
 Header always set X-Content-Type-Options "nosniff"
-```
 
-[Back to Critical Services](#critical-services)
+Back to Critical Services
 
-### NGINX
+NGINX
 
 File location: /etc/nginx/nginx.conf
-```properties
+
 # CHATGPT ++
 
 # Global settings
@@ -1008,17 +1130,15 @@ http {
         ssl_certificate_key /etc/ssl/private/example.com.key;
     }
 }
-```
 
-[Back to Critical Services](#critical-services)
+Back to Critical Services
 
-### MySQL
+MySQL
+
 Conf file: /etc/mysql/mysql.conf.d/mysqld.cnf
-```bash
-mysql -u root -p
-```
 
-```sql
+mysql -u root -p
+
 # SQL stuff
 FLUSH PRIVLAGES;
 SHOW DATABASES;
@@ -1029,9 +1149,7 @@ DROP TABLE tablename;
 INSERT INTO tablename (catagory1, catagory2, catagory3) VALUES ('Value1', 'Value2', 3.00);
 DELETE FROM tablename WHERE id = 0;  # Example ID
 ALTER TABLE tablename DROP COLUMN columnname;
-```
 
-```properties
 
 # CHATGPT ++
 
@@ -1069,13 +1187,11 @@ log_error = /var/log/mysql/error.log
 slow_query_log = 1
 slow_query_log_file = /var/log/mysql/slow-queries.log
 long_query_time = 2
-```
 
-[Back to Critical Services](#critical-services)
+Back to Critical Services
 
-### Postgresql
+Postgresql
 
-```properties
 # Chatgpt ++
 
 ssl=on
@@ -1101,21 +1217,17 @@ password_encryption = scram-sha-256   # Use SCRAM-SHA-256 for password hashing
 allow_system_table_mods = false
 log_checkpoints = on
 log_connections = on
-```
 
-How to manage `postgresql` users:
+How to manage postgresql users:
 
-```sql
 SELECT rolname, rolsuper, rolinherit, rolcreaterole, rolcreatedb, rolcanlogin, rolreplication FROM pg_roles;
 DROP USER baduser;
 REVOKE ALL USER PRIVLAGES ON DATABASE postgres FROM baduser;
-```
 
-[Back to Critical Services](#critical-services)
+Back to Critical Services
 
-  ### Dropbear
+Dropbear
 
-```properties
 # Dropbear SSH server configuration
 
 # Disable password logins to enforce key-based authentication
@@ -1148,13 +1260,11 @@ DROPBEAR_LOGLEVEL=2  # Use 2 for verbose logging; 0 is default.
 
 # Add any additional authorized keys file (default is ~/.ssh/authorized_keys)
 DROPBEAR_AUTHORIZED_KEYS="/etc/dropbear/authorized_keys"
-```
 
-[Back to Critical Services](#critical-services)
+Back to Critical Services
 
-### Squid
+Squid
 
-```properties
 # Squid Secure Configuration
 
 # ==============================
@@ -1236,18 +1346,16 @@ hosts_file /etc/hosts
 # Restrict cache directory permissions
 cache_effective_user proxy
 cache_effective_group proxy
-```
-Create a file `/etc/squid/blocked_sites`. Add things like:
-```
+
+Create a file /etc/squid/blocked_sites. Add things like:
+
 twitter.com
 facebook.com
-```
 
 This marks the end of the critical services section.
 
-## PHP
+PHP
 
-```properties
 expose_php = Off
 display_errors = Off
 display_startup_errors = Off
@@ -1272,11 +1380,11 @@ max_execution_time = 30
 max_input_time = 30
 memory_limit = 128M
 open_basedir = /var/www/html:/tmp
-```
 
-## MongoDB
+MongoDB
+
 Conf file: /etc/mongod.conf
-```
+
 #Add Lines
 net:
 bindIp: 127.0.0.1
@@ -1287,123 +1395,117 @@ net: ipv6: false
 systemLog:
 verbosity: 1
 
-```
+
 Restart the web server to update the changes.
 Note that PHP is not a critical service, but a scripting tool used by critical services and other programs.
 
-Check directories such as `/var/www/html`. Make sure everything has proper permissions. Also remove malitious files in the directory.
+Check directories such as /var/www/html. Make sure everything has proper permissions. Also remove malitious files in the directory.
 
-## File Perms
+File Perms
 
-Set to `644` by default.
+Set to 644 by default.
 
-- `/etc/passwd`, 0000 `/etc/shadow`, `/etc/shells`, `/etc/group`, 0000 `/etc/gshadow`
-- `/var/log/*`
-- `/etc/pam.d/*`
-- 600 `/boot/grub/grub.cfg`
-- Critical service files
-  - This inludes shared directories (SAMBA)
-  - Configuration files
+/etc/passwd, 0000 /etc/shadow, /etc/shells, /etc/group, 0000 /etc/gshadow
 
-### SUID/SGIDs
+/var/log/*
+
+/etc/pam.d/*
+
+600 /boot/grub/grub.cfg
+
+Critical service files
+
+This inludes shared directories (SAMBA)
+
+Configuration files
+
+SUID/SGIDs
 
 To check for SUID/SGID bits, run this command:
 
-```bash
 find / -type f \( -perm -u=s -o -perm -g=s \)  # Find SUID/SGID bit
 chmod -s -g /path/to/file  # Remove SUID & SGID bits of a file
-```
 
 Run this command & potentially baseline the results with previous images to find unauthorized SUID and SGID bits.
 
-### Capabilities
+Capabilities
 
-```bash
 getcap -r / 2>/dev/null  # Find all capabilities
 setcap -r <file>  # Remove all capabilities of a file
-```
 
-### Extended ACLs
+Extended ACLs
 
-```bash
 getfacl -Rs /  # Search for all extended ACLs
-```
 
-### Sticky bits
+Sticky bits
 
-```bash
 find . -perm /1000 2> /dev/null
-```
 
-## Kernel Modules
+Kernel Modules
 
-- Make sure critical modules such as `nf_tables` are loaded.
-- Check files like `/etc/modprobe.conf` and `/etc/modprobe.d/*`
-- Put hardened configurations into `/etc/modprobe.conf`
+Make sure critical modules such as nf_tables are loaded.
 
-```toml
+Check files like /etc/modprobe.conf and /etc/modprobe.d/*
+
+Put hardened configurations into /etc/modprobe.conf
+
 # /etc/modprobe.conf file
 install bluetooth /bin/true
 install appletalk /bin/true
 # More on the CyberAegis wiki
-```
 
-## GDM
+GDM
 
 <font color=lightgreen>This section <b><u>DOES NOT</u></b> apply to Linux MintOS images. MintOS uses lightdm as the default Display Manager.</font>
 
 Make sure there is no PreSession backdoor, beacause we don't like backdoors.
-Also make sure to put hardened configurations into `/etc/gdm3/custom.conf`.
+Also make sure to put hardened configurations into /etc/gdm3/custom.conf.
 Make sure GDM is being used as the default display manager (> Ubuntu 16.smth)
 Run the command(s) to do this:
 GDM user list disabled
-* Add or uncomment “disable-user-list=true” in /etc/gdm3/greeter.dconf-defaults
 
-```bash
+Add or uncomment “disable-user-list=true” in /etc/gdm3/greeter.dconf-defaults
+
 #!/bin/bash
 service --status-all
 service --status-all | grep gdm
-```
 
-## PAM
+PAM
 
-PAM files are located in `/etc/pam.d/*`.
+PAM files are located in /etc/pam.d/*.
 Remember to reinstall all pam modules:
 
-```bash
 apt reinstall libpam0g libpam-modules libpam-modules-bin libpam-runtime
-```
 
-Also reinstall non-default PAM modules such as `libpam-pwquality`
+Also reinstall non-default PAM modules such as libpam-pwquality
 Run this command to search for PAM modules:
 
-```bash
 dpkg -l | grep "pam"
-```
 
-For `common-password`:
+For common-password:
 
-- Install `libpam-pwquality`
-- Configure the `libpam-pwquality` line to include hardened PAM settings
-- Make sure we allow when we should allow and deny when we should deny
+Install libpam-pwquality
+
+Configure the libpam-pwquality line to include hardened PAM settings
+
+Make sure we allow when we should allow and deny when we should deny
 
 Update the following settings:
 
-```toml
 # /etc/pam.d/common-password
 password required pam_pwquality.so retry=3 minlen=15 difolk=8 ocredit=-1 dcredit=-1 ucredit=-1 lcredit=-1 gecoscheck enforce_for_root reject_username maxrepeat=3
 password [sucsess=1 default=ignore] pam_unix.so use_authtok rounds=50000 obscure shadow yescrypt
 password requisite pam_deny.so
 password requisite pam_permit.so
-```
 
-For `common-auth`:
+For common-auth:
 
-- Remove all instances of `nullock`
-- Make sure we allow when we should allow and deny when we should deny
-- Configure account lockout and faildelay policies
+Remove all instances of nullock
 
-```toml
+Make sure we allow when we should allow and deny when we should deny
+
+Configure account lockout and faildelay policies
+
 # /etc/pam.d/common-auth
 auth [sucsess=1 default=ignore] pam_unix.so  # No nullok present
 auth requisite pam_deny.so
@@ -1411,59 +1513,57 @@ auth requisite pam_permit.so
 auth required pam_faillock.so deny=5
 auth optional pam_faildelay.so delay=4000000
 
-```
 
-For `common-session`:
+For common-session:
 
-- Make sure we allow when we should allow and deny when we should deny
-  - Permit, Deny, Permit
+Make sure we allow when we should allow and deny when we should deny
 
-## GRUB
+Permit, Deny, Permit
 
-First, set a GRUB password using the `/etc/grub.d/40_custom` file. Run the command `grub-mkpasswd-pbkdf2` to generate the password.
-In the `40_custom` file add:
+GRUB
 
-```bash
+First, set a GRUB password using the /etc/grub.d/40_custom file. Run the command grub-mkpasswd-pbkdf2 to generate the password.
+In the 40_custom file add:
+
 # This is in the file
 set superusers="root"
 password_pbkdf2 root <INSERT-HASH-HERE>
-```
 
-Also remember to set hardened configuration in `/etc/default/grub` (Boot Parameters)
-Run `sudo update-grub`. If it dosen't work, make sure your grub files are executable.
+Also remember to set hardened configuration in /etc/default/grub (Boot Parameters)
+Run sudo update-grub. If it dosen't work, make sure your grub files are executable.
 
-```bash
 #!/bin/bash
 chmod +x /etc/grub.d/*
 chmod +x /etc/default/grub
-```
 
 Grub uses encrypted password protection
-  - Run `grub-mkpasswd-pbkdf2` to gernerate a hash
-  - Copy hash
-  - `nano /etc/grub.d/00_header`
-  - Add ```set superusers="root" password_pbkdf2 root <hash>```
-  - Run `sudo update-grub`
 
-## Audit Policies
+Run grub-mkpasswd-pbkdf2 to gernerate a hash
 
-- Install and enable the `auditd` package
-  - Is the package running? Check
-  - Is `/var/tradesecret` monitoring enabled? Check
+Copy hash
 
-```bash
+nano /etc/grub.d/00_header
+
+Add set superusers="root" password_pbkdf2 root <hash>
+
+Run sudo update-grub
+
+Audit Policies
+
+Install and enable the auditd package
+
+Is the package running? Check
+
+Is /var/tradesecret monitoring enabled? Check
+
 apt install auditd
-```
 
-Update `/etc/audit/rules.d/audit.rules` and then run 
+Update /etc/audit/rules.d/audit.rules and then run
 
-```bash
 service auditd restart
-```
 
 Use this auditd rules config file:
 
-```properties
 # Auditd rules -- /etc/audit/rules.d/audit.rules
 -w {}
 -w /sbin/insmod -p x -k modules
@@ -1502,68 +1602,59 @@ Use this auditd rules config file:
 -w /etc/shells -p wa -k usergroup_modification
 -w /etc/shadow -p wa -k usergroup_modification
 -w /etc/gshadow -p wa -k usergroup_modification
-```
-In the file: `/etc/audit/auditd.conf`:
 
-```properties
+In the file: /etc/audit/auditd.conf:
+
 action_mail_acct = root
-```
 
-## Mounting
+Mounting
 
-Add in `/etc/fstab`:
+Add in /etc/fstab:
 
-```
 tmpfs                   /tmp                tmpfs   defaults,nosuid,noexec,nodev,rw 0 0
 tmpfs                   /dev/shm            tmpfs   defaults,nodev,nosuid,noexec 0 0
-```
 
 After adding, save the file and run:
 
-```bash
 mount -a
-```
 
-## File Removal
+File Removal
 
-1. install `locate` package
-   
-    ```bash
-    apt -y install locate && updatedb
-    ```
+install locate package
 
-2. locate files by keywords
+apt -y install locate && updatedb
 
-    ```bash
-    #!/bin/bash
-    locate *.c *.sh *.py *.pl *.php *.go
-    locate *game* *crack* *keygen* *serial* 
-    locate *.mp3 *.mp4 *.ogg *.wma *.wmv *.wav 
-    locate *.bmp *.jpeg *.jpg *.gif *.png *.tiff 
-    locate *.zip *.7z *.rar *.cab *.deb 
-    locate attack scan crack hack walk exploit capture generator 
-    locate fake analyze zenmap nmap netcat nc ncat 
-    locate game movie fun say talk mine zoo samba smb 
-    locate attack scan crack hack walk exploit capture generator
-    locate animal cat dog duck chick pig frog bird feather fish shark cow  # Why, Evyn
-    locate serial number credential credit card password passwd
-    locate web http ftp ssh sshd apache 
-    ```
+locate files by keywords
 
-## Final Points
+#!/bin/bash
+locate *.c *.sh *.py *.pl *.php *.go
+locate *game* *crack* *keygen* *serial* 
+locate *.mp3 *.mp4 *.ogg *.wma *.wmv *.wav 
+locate *.bmp *.jpeg *.jpg *.gif *.png *.tiff 
+locate *.zip *.7z *.rar *.cab *.deb 
+locate attack scan crack hack walk exploit capture generator 
+locate fake analyze zenmap nmap netcat nc ncat 
+locate game movie fun say talk mine zoo samba smb 
+locate attack scan crack hack walk exploit capture generator
+locate animal cat dog duck chick pig frog bird feather fish shark cow  # Why, Evyn
+locate serial number credential credit card password passwd
+locate web http ftp ssh sshd apache 
+
+Final Points
 
 BEFORE ALL OF THIS check the vuln categories and check if there are any categories that we have missed.
-Check files like `/etc/hosts`, `/etc/hosts.allow`, & `/etc/hosts.deny`
+Check files like /etc/hosts, /etc/hosts.allow, & /etc/hosts.deny
 If you still have not gotten one of those FQs, now is the time to revisit them.
-If you found something suspitious earlier, now is the time to look back at that stuff. 
+If you found something suspitious earlier, now is the time to look back at that stuff.
 If you are completely stuck, now is the time to ask another person to do the image.
-Have your entire team stuck? Go get a samosa or two, and then repeat this gameplan. Make sure to do *everything* again. You might have just missed something simple!
-### Last Resort
+Have your entire team stuck? Go get a samosa or two, and then repeat this gameplan. Make sure to do everything again. You might have just missed something simple!
 
-If you have done all of the above and still haven't full scored grab a samosa or two. Grab some garlic knots. Grab a piece of pizza and look through every media/archive file on the system. If worst comes to worst, grab the entire pizza box and go through every file in the file system and do ***everything*** all over again multiple times.
+Last Resort
 
-[Back to the Top of the Gameplan](#ubuntu-and-mintos-gameplan)
+If you have done all of the above and still haven't full scored grab a samosa or two. Grab some garlic knots. Grab a piece of pizza and look through every media/archive file on the system. If worst comes to worst, grab the entire pizza box and go through every file in the file system and do everything all over again multiple times.
 
-## Last Ditch
+Back to the Top of the Gameplan
 
-1. Go to [Vuln Sheet](https://docs.google.com/spreadsheets/d/1MuxLu-BpCkGe4DTVhU_YsXzr3eRsyt-x8vlqfVnjsKg/edit?gid=0#gid=0)
+Last Ditch
+
+Go to Vuln Sheet
