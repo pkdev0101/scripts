@@ -84,6 +84,47 @@ set_security_directive() {
 }
 
 # ==========================================================
+# CONNECTION / REQUEST LIMIT SETTINGS
+#
+# General Apache hardening values:
+#   Timeout 300
+#   KeepAlive On
+#   MaxKeepAliveRequests 100
+#   KeepAliveTimeout 5
+#
+# These are safe generic values and do not create or rewrite
+# VirtualHost blocks.
+# ==========================================================
+
+echo
+echo "[*] Applying Apache connection/keepalive settings..."
+
+MAIN_CONF="/etc/apache2/apache2.conf"
+
+set_main_value() {
+    local directive="$1"
+    local value="$2"
+
+    if grep -qiE "^[[:space:]]*${directive}[[:space:]]+" "$MAIN_CONF"; then
+        sed -i -E \
+            "s|^[[:space:]]*${directive}[[:space:]]+.*|${directive} ${value}|I" \
+            "$MAIN_CONF"
+    else
+        printf '\n%s %s\n' "$directive" "$value" >> "$MAIN_CONF"
+    fi
+}
+
+set_main_value "Timeout" "300"
+set_main_value "KeepAlive" "On"
+set_main_value "MaxKeepAliveRequests" "100"
+set_main_value "KeepAliveTimeout" "5"
+
+echo "[+] Timeout 300"
+echo "[+] KeepAlive On"
+echo "[+] MaxKeepAliveRequests 100"
+echo "[+] KeepAliveTimeout 5"
+
+# ==========================================================
 # SERVER INFORMATION DISCLOSURE
 #
 # Screenshot requirements:
@@ -889,7 +930,7 @@ echo
 echo "---- apache2.conf rubric directives ----------------------"
 
 grep -Ei \
-    '^[[:space:]]*(ServerSignature|ServerTokens|TraceEnable|Header[[:space:]]+set[[:space:]]+X-XSS-Protection)' \
+    '^[[:space:]]*(ServerSignature|ServerTokens|TraceEnable|Header[[:space:]]+set[[:space:]]+X-XSS-Protection|Timeout|KeepAlive|MaxKeepAliveRequests|KeepAliveTimeout)' \
     /etc/apache2/apache2.conf 2>/dev/null || true
 
 echo
