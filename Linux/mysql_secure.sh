@@ -1,6 +1,46 @@
 #!/usr/bin/env bash
-
 set -euo pipefail
+
+# ==========================================================
+# MySQL / MariaDB hardening script
+#
+# Goals:
+#   - Detect MySQL vs MariaDB automatically.
+#   - Preserve the existing config file structure/comments.
+#   - Change existing settings in-place when possible.
+#   - Add missing settings only inside an existing [mysqld] section.
+#   - Never replace the entire my.cnf with a generated template.
+#   - Back up /etc/mysql before changes.
+#   - Validate before restart and restore on failure.
+#
+# IMPORTANT:
+#   Some directives are version-specific or conflict with common setups.
+#   This script intentionally DOES NOT blindly force:
+#
+#     secure-auth=1
+#       Removed/unsupported by modern MySQL releases.
+#
+#     port=8083
+#       A custom port is scenario-specific and can break applications.
+#
+#     skip-networking=1
+#       Disables TCP entirely and conflicts with normal TCP clients.
+#       bind-address=127.0.0.1 already restricts TCP to localhost.
+#
+#     safe-user-create=1
+#       MariaDB-specific/legacy behavior; added only if the server
+#       reports that the variable is supported.
+#
+#     innodb_buffer_pool_size=256M
+#     innodb_log_file_size=64M
+#     table_open_cache=256
+#       Performance tuning is workload-specific, not universal security.
+#
+#     log=/var/log/mysql-logfile
+#       Deprecated/unsupported on many versions.
+#
+# The script reports unsupported or scenario-specific items instead.
+# ==========================================================
 
 MYSQL_DIR="/etc/mysql"
 STAMP="$(date +%Y%m%d-%H%M%S)"
@@ -15,234 +55,42 @@ echo "=========================================================="
 # ==========================================================
 
 if [[ $EUID -ne 0 ]]; then
-    echo "ERROR: Run this script as root:"
+    echo "ERROR: Run as root:"
     echo "sudo bash $0"
     exit 1
 fi
 
 if [[ ! -d "$MYSQL_DIR" ]]; then
     echo "ERROR: /etc/mysql does not exist."
-    echo "MySQL/MariaDB does not appear to be installed."
     exit 1
 fi
 
 # ==========================================================
-# DETECT DATABASE SERVER
+# DETECT SERVER
 # ==========================================================
 
 DB_TYPE=""
 DB_SERVICE=""
 DB_DAEMON=""
-CONF_DIR=""
-HARDEN_CONF=""
+MYSQL_CLI=""
 
 if command -v mariadbd >/dev/null 2>&1; then
     DB_TYPE="mariadb"
-    DB_SERVICE="mariadb"
     DB_DAEMON="$(command -v mariadbd)"
-    CONF_DIR="/etc/mysql/mariadb.conf.d"
-    HARDEN_CONF="$CONF_DIR/99-security-hardening.cnf"
+    DB_SERVICE="mariadb"
 elif command -v mysqld >/dev/null 2>&1; then
-    if mysqld --version 2>/dev/null | grep -qi 'MariaDB'; then
+    DB_DAEMON="$(command -v mysqld)"
+    if "$DB_DAEMON" --version 2>/dev/null | grep -qi mariadb; then
         DB_TYPE="mariadb"
         DB_SERVICE="mariadb"
-        DB_DAEMON="$(command -v mysqld)"
-        CONF_DIR="/etc/mysql/mariadb.conf.d"
-        HARDEN_CONF="$CONF_DIR/99-security-hardening.cnf"
     else
         DB_TYPE="mysql"
         DB_SERVICE="mysql"
-        DB_DAEMON="$(command -v mysqld)"
-        CONF_DIR="/etc/mysql/mysql.conf.d"
-        HARDEN_CONF="$CONF_DIR/99-security-hardening.cnf"
     fi
 else
-    echo "ERROR: Neither mysqld nor mariadbd was found."
+    echo "ERROR: mysqld/mariadbd not found."
     exit 1
 fi
-
-echo "[+] Detected database server: $DB_TYPE"
-echo "[+] Daemon: $DB_DAEMON"
-echo "[+] Hardening file: $HARDEN_CONF"
-
-# ==========================================================
-# BACKUP BEFORE CHANGES
-# ==========================================================
-
-echo
-echo "[*] Backing up MySQL/MariaDB configuration..."
-
-mkdir -p "$BACKUP_DIR"
-cp -a "$MYSQL_DIR" "$BACKUP_DIR/mysql"
-
-echo "[+] Configuration backup:"
-echo "    $BACKUP_DIR/mysql"
-
-# Capture current runtime/service information
-systemctl status "$DB_SERVICE" --no-pager > "$BACKUP_DIR/service-status-before.txt" 2>&1 || true
-
-# ==========================================================
-# RESTORE FUNCTION
-# ==========================================================
-
-restore_backup() {
-    echo
-    echo "[!] Database configuration failed validation/restart."
-    echo "[*] Restoring original /etc/mysql..."
-
-    rm -rf "$MYSQL_DIR"
-    cp -a "$BACKUP_DIR/mysql" "$MYSQL_DIR"
-
-    systemctl restart "$DB_SERVICE" 2>/dev/null || true
-
-    echo "[+] Original configuration restored."
-    echo "[+] Backup: $BACKUP_DIR/mysql"
-    exit 1
-}
-
-# ==========================================================
-# CREATE HARDENING DROP-IN
-#
-# We use a late-loaded file instead of rewriting my.cnf.
-# This preserves existing application-specific configuration.
-# ==========================================================
-
-mkdir -p "$CONF_DIR"
-
-if [[ "$DB_TYPE" == "mysql" ]]; then
-
-    cat > "$HARDEN_CONF" <<'EOF'
-# Managed by mysql_mariadb_harden.sh
-[mysqld]
-
-# Bind only to localhost unless the README explicitly requires remote DB access.
-bind-address = 127.0.0.1
-
-# Require encrypted client transport.
-require_secure_transport = ON
-
-# Disable LOAD DATA LOCAL / local file reads from clients.
-local_infile = 0
-
-# Do not follow symbolic links.
-skip-symbolic-links
-
-# Prevent passwords and query data from being written to raw/general logs.
-log_raw = OFF
-
-# Restrict file import/export operations.
-secure_file_priv = /var/lib/mysql-files
-EOF
-
-else
-
-    cat > "$HARDEN_CONF" <<'EOF'
-# Managed by mysql_mariadb_harden.sh
-[mysqld]
-
-# Bind only to localhost unless the README explicitly requires remote DB access.
-bind-address = 127.0.0.1
-
-# Require encrypted client transport.
-require_secure_transport = ON
-
-# Disable LOAD DATA LOCAL / local file reads from clients.
-local_infile = 0
-
-# Do not follow symbolic links.
-symbolic-links = 0
-
-# Restrict creation of users through GRANT.
-safe-user-create = 1
-
-# Restrict file import/export operations.
-secure_file_priv = /var/lib/mysql-files
-EOF
-
-fi
-
-chown root:root "$HARDEN_CONF"
-chmod 644 "$HARDEN_CONF"
-
-echo
-echo "[+] Wrote hardened configuration:"
-cat "$HARDEN_CONF"
-
-# ==========================================================
-# SECURE CONFIG FILE PERMISSIONS
-# ==========================================================
-
-echo
-echo "[*] Securing /etc/mysql permissions..."
-
-find /etc/mysql -xdev -type d -exec chmod o-w {} + 2>/dev/null || true
-find /etc/mysql -xdev -type f -exec chmod o-w {} + 2>/dev/null || true
-
-if [[ -f /etc/mysql/my.cnf ]]; then
-    chown root:root /etc/mysql/my.cnf 2>/dev/null || true
-    chmod 644 /etc/mysql/my.cnf 2>/dev/null || true
-fi
-
-echo "[+] MySQL configuration is not world-writable."
-
-# ==========================================================
-# CHECK EXTENDED ACLs
-# ==========================================================
-
-echo
-echo "[*] Checking /etc/mysql for extended ACLs..."
-
-if command -v getfacl >/dev/null 2>&1; then
-
-    getfacl -R -p /etc/mysql > "$BACKUP_DIR/mysql-acls-before.txt" 2>/dev/null || true
-
-    EXT_ACLS="$(
-        getfacl -R -p /etc/mysql 2>/dev/null |
-        grep -E '^(user|group):[^:]+' || true
-    )"
-
-    if [[ -n "$EXT_ACLS" ]]; then
-        echo "[!] Extended ACL entries found:"
-        echo "$EXT_ACLS"
-
-        if command -v setfacl >/dev/null 2>&1; then
-            echo "[*] Removing extended ACLs from /etc/mysql..."
-            while IFS= read -r target; do
-                [[ -e "$target" ]] || continue
-                setfacl -b "$target" 2>/dev/null || true
-            done < <(find /etc/mysql -xdev \( -type f -o -type d \) -print)
-
-            echo "[+] Extended ACLs removed from /etc/mysql."
-        else
-            echo "[!] setfacl is unavailable. Install package 'acl' to remove them."
-        fi
-    else
-        echo "[+] No extended named-user/group ACLs found."
-    fi
-
-else
-    echo "[i] getfacl not installed; ACL audit skipped."
-fi
-
-# ==========================================================
-# PREPARE secure_file_priv DIRECTORY
-# ==========================================================
-
-if [[ ! -d /var/lib/mysql-files ]]; then
-    mkdir -p /var/lib/mysql-files
-fi
-
-chown mysql:mysql /var/lib/mysql-files 2>/dev/null || true
-chmod 750 /var/lib/mysql-files 2>/dev/null || true
-
-# ==========================================================
-# SQL ACCESS HELPER
-#
-# On Ubuntu/Mint, root commonly authenticates through the
-# local Unix socket. Do not store a password in this script.
-# ==========================================================
-
-MYSQL_CLI=""
 
 if command -v mariadb >/dev/null 2>&1; then
     MYSQL_CLI="$(command -v mariadb)"
@@ -250,213 +98,416 @@ elif command -v mysql >/dev/null 2>&1; then
     MYSQL_CLI="$(command -v mysql)"
 fi
 
+echo "[+] Detected: $DB_TYPE"
+echo "[+] Daemon: $DB_DAEMON"
+
+# ==========================================================
+# BACKUP
+# ==========================================================
+
+mkdir -p "$BACKUP_DIR"
+cp -a "$MYSQL_DIR" "$BACKUP_DIR/mysql"
+
+echo "[+] Backup created:"
+echo "    $BACKUP_DIR/mysql"
+
+restore_backup() {
+    echo
+    echo "[!] Validation/restart failed. Restoring original /etc/mysql..."
+    rm -rf "$MYSQL_DIR"
+    cp -a "$BACKUP_DIR/mysql" "$MYSQL_DIR"
+    systemctl restart "$DB_SERVICE" 2>/dev/null || true
+    echo "[+] Restored from $BACKUP_DIR/mysql"
+    exit 1
+}
+
+# ==========================================================
+# FIND THE ACTIVE SERVER CONFIG FILE
+#
+# Prefer distro-standard server files. If those do not exist,
+# find the first config containing an active [mysqld] section.
+#
+# This lets us preserve the existing file instead of replacing it.
+# ==========================================================
+
+CANDIDATES=()
+
+if [[ "$DB_TYPE" == "mysql" ]]; then
+    CANDIDATES+=(
+        "/etc/mysql/mysql.conf.d/mysqld.cnf"
+        "/etc/mysql/mysql.conf.d/mysqld.conf"
+        "/etc/mysql/my.cnf"
+    )
+else
+    CANDIDATES+=(
+        "/etc/mysql/mariadb.conf.d/50-server.cnf"
+        "/etc/mysql/mariadb.conf.d/50-mysqld_safe.cnf"
+        "/etc/mysql/my.cnf"
+    )
+fi
+
+SERVER_CONF=""
+
+for f in "${CANDIDATES[@]}"; do
+    if [[ -f "$f" ]] && grep -qE '^[[:space:]]*\[mysqld\][[:space:]]*$' "$f"; then
+        SERVER_CONF="$f"
+        break
+    fi
+done
+
+if [[ -z "$SERVER_CONF" ]]; then
+    SERVER_CONF="$(
+        grep -RIlE '^[[:space:]]*\[mysqld\][[:space:]]*$' \
+            /etc/mysql 2>/dev/null | head -n 1 || true
+    )"
+fi
+
+if [[ -z "$SERVER_CONF" || ! -f "$SERVER_CONF" ]]; then
+    echo "ERROR: Could not find an existing [mysqld] configuration file."
+    echo "No changes were made."
+    exit 1
+fi
+
+echo "[+] Editing existing server config:"
+echo "    $SERVER_CONF"
+
+cp -a "$SERVER_CONF" "$BACKUP_DIR/$(basename "$SERVER_CONF").before"
+
+# ==========================================================
+# HELPERS THAT PRESERVE FILE FORMAT
+#
+# set_mysqld_setting:
+#   - Changes an existing active setting inside [mysqld].
+#   - If absent, inserts one line immediately after [mysqld].
+#   - Does not rename sections or rewrite unrelated comments.
+#
+# disable_mysqld_setting:
+#   - Sets a boolean/number setting to the requested value.
+#
+# add_flag_setting:
+#   - Handles valueless options such as skip-symbolic-links.
+# ==========================================================
+
+set_mysqld_setting() {
+    local key="$1"
+    local value="$2"
+
+    python3 - "$SERVER_CONF" "$key" "$value" <<'PY'
+import re, sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+key = sys.argv[2]
+value = sys.argv[3]
+
+lines = path.read_text().splitlines(True)
+
+section_start = None
+section_end = len(lines)
+
+for i, line in enumerate(lines):
+    if re.match(r'^\s*\[mysqld\]\s*$', line, re.I):
+        section_start = i
+        for j in range(i + 1, len(lines)):
+            if re.match(r'^\s*\[[^]]+\]\s*$', lines[j]):
+                section_end = j
+                break
+        break
+
+if section_start is None:
+    raise SystemExit("No [mysqld] section")
+
+pattern = re.compile(r'^(\s*)' + re.escape(key) + r'\s*=', re.I)
+found = False
+
+for i in range(section_start + 1, section_end):
+    m = pattern.match(lines[i])
+    if m and not lines[i].lstrip().startswith(('#',';')):
+        indent = m.group(1)
+        newline = '\n' if lines[i].endswith('\n') else ''
+        lines[i] = f"{indent}{key} = {value}{newline}"
+        found = True
+        break
+
+if not found:
+    indent = "    "
+    lines.insert(section_start + 1, f"{indent}{key} = {value}\n")
+
+path.write_text(''.join(lines))
+PY
+}
+
+add_flag_setting() {
+    local key="$1"
+
+    python3 - "$SERVER_CONF" "$key" <<'PY'
+import re, sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+key = sys.argv[2]
+
+lines = path.read_text().splitlines(True)
+
+section_start = None
+section_end = len(lines)
+
+for i, line in enumerate(lines):
+    if re.match(r'^\s*\[mysqld\]\s*$', line, re.I):
+        section_start = i
+        for j in range(i + 1, len(lines)):
+            if re.match(r'^\s*\[[^]]+\]\s*$', lines[j]):
+                section_end = j
+                break
+        break
+
+if section_start is None:
+    raise SystemExit("No [mysqld] section")
+
+active = re.compile(r'^\s*' + re.escape(key) + r'\s*(?:=.*)?$', re.I)
+
+for i in range(section_start + 1, section_end):
+    if active.match(lines[i].strip()) and not lines[i].lstrip().startswith(('#',';')):
+        return_code = 0
+        break
+else:
+    lines.insert(section_start + 1, f"    {key}\n")
+
+path.write_text(''.join(lines))
+PY
+}
+
+# ==========================================================
+# GENERAL SECURITY SETTINGS
+# ==========================================================
+
+echo
+echo "[*] Applying general database security settings..."
+
+set_mysqld_setting "user" "mysql"
+set_mysqld_setting "bind-address" "127.0.0.1"
+set_mysqld_setting "require_secure_transport" "ON"
+set_mysqld_setting "local-infile" "0"
+set_mysqld_setting "secure-file-priv" "/var/lib/mysql-files"
+
+# Raw logging can expose sensitive query data.
+if [[ "$DB_TYPE" == "mysql" ]]; then
+    set_mysqld_setting "log-raw" "OFF"
+
+    # MySQL 8 X Protocol listener should also stay on localhost.
+    set_mysqld_setting "mysqlx-bind-address" "127.0.0.1"
+
+    # Restrict modern MySQL to current TLS protocols.
+    set_mysqld_setting "tls_version" "TLSv1.2,TLSv1.3"
+fi
+
+# Symlink syntax differs by server/version.
+if [[ "$DB_TYPE" == "mysql" ]]; then
+    add_flag_setting "skip-symbolic-links"
+else
+    set_mysqld_setting "symbolic-links" "0"
+fi
+
+# ==========================================================
+# SAFE GENERIC CONNECTION / LOGGING SETTINGS
+# ==========================================================
+
+set_mysqld_setting "max_connections" "100"
+
+# Error + slow-query logging are generally safe.
+set_mysqld_setting "log_error" "/var/log/mysql/error.log"
+set_mysqld_setting "slow_query_log" "1"
+set_mysqld_setting "slow_query_log_file" "/var/log/mysql/slow-queries.log"
+set_mysqld_setting "long_query_time" "2"
+
+# Password lifetime is supported by MySQL, not uniformly by MariaDB.
+if [[ "$DB_TYPE" == "mysql" ]]; then
+    set_mysqld_setting "default_password_lifetime" "30"
+fi
+
+# ==========================================================
+# VERSION-SPECIFIC SETTINGS
+#
+# Only add these if the running server actually reports support.
+# ==========================================================
+
 SQL_ACCESS=0
 
-if [[ -n "$MYSQL_CLI" ]]; then
-    if "$MYSQL_CLI" --protocol=socket -uroot -NBe 'SELECT 1;' >/dev/null 2>&1; then
-        SQL_ACCESS=1
-        echo "[+] Local root socket SQL access available."
+if [[ -n "$MYSQL_CLI" ]] &&
+   "$MYSQL_CLI" --protocol=socket -uroot -NBe 'SELECT 1;' >/dev/null 2>&1; then
+    SQL_ACCESS=1
+fi
+
+supports_variable() {
+    local var="$1"
+
+    if [[ "$SQL_ACCESS" -ne 1 ]]; then
+        return 1
+    fi
+
+    "$MYSQL_CLI" --protocol=socket -uroot -NBe \
+        "SHOW VARIABLES LIKE '$var';" 2>/dev/null |
+        grep -qi "^$var"
+}
+
+if [[ "$DB_TYPE" == "mariadb" ]]; then
+    if supports_variable "safe_user_create"; then
+        set_mysqld_setting "safe-user-create" "1"
+        echo "[+] safe-user-create = 1"
     else
-        echo "[!] Could not access SQL as root through the local socket."
-        echo "[!] Runtime SQL checks will be reported/skipped."
+        echo "[i] safe-user-create is not supported/reported by this MariaDB version."
     fi
 fi
 
 # ==========================================================
-# PASSWORD POLICY
-#
-# MySQL:
-#   Use validate_password component/plugin when already
-#   available, and set minimum length to 14.
-#
-# MariaDB:
-#   Use simple_password_check when available and set minimum
-#   length to 14.
-#
-# We do not blindly install a plugin by SONAME because plugin
-# filenames differ by distro/version.
+# SETTINGS WE INTENTIONALLY DO NOT FORCE
 # ==========================================================
 
 echo
-echo "[*] Checking password policy..."
+echo "---- Scenario/version-specific settings NOT forced -------"
+echo "[i] secure-auth=1 is not forced: removed/unsupported on modern MySQL."
+echo "[i] skip-networking=1 is not forced: it disables TCP entirely."
+echo "[i] port=8083 is not forced: custom DB ports are scenario-specific."
+echo "[i] table_open_cache / innodb_buffer_pool_size / innodb_log_file_size"
+echo "    are performance tuning values, not universal security settings."
+echo "[i] legacy 'log=' is not forced because it is deprecated/unsupported."
+echo "[i] bind-address=127.0.0.1 already restricts TCP access to localhost."
 
-if [[ "$SQL_ACCESS" -eq 1 ]]; then
+# ==========================================================
+# SECURE FILES / DIRECTORIES
+# ==========================================================
 
-    if [[ "$DB_TYPE" == "mysql" ]]; then
+mkdir -p /var/lib/mysql-files
+chown mysql:mysql /var/lib/mysql-files 2>/dev/null || true
+chmod 750 /var/lib/mysql-files
 
-        # MySQL 8 component/plugin variable names vary by release.
-        if "$MYSQL_CLI" --protocol=socket -uroot -NBe \
-            "SHOW VARIABLES LIKE 'validate_password.length';" 2>/dev/null |
-            grep -q validate_password.length; then
+find /etc/mysql -xdev -type d -exec chmod o-w {} + 2>/dev/null || true
+find /etc/mysql -xdev -type f -exec chmod o-w {} + 2>/dev/null || true
 
-            "$MYSQL_CLI" --protocol=socket -uroot -e \
-                "SET PERSIST validate_password.length = 14;" 2>/dev/null || true
+chown root:root "$SERVER_CONF"
+chmod 644 "$SERVER_CONF"
 
-            echo "[+] MySQL validate_password.length set to 14."
+# Secure the database data directory without recursively changing
+# individual database-file modes.
+if [[ -d /var/lib/mysql ]]; then
+    chown mysql:mysql /var/lib/mysql 2>/dev/null || true
+    chmod 750 /var/lib/mysql 2>/dev/null || true
+fi
 
-        elif "$MYSQL_CLI" --protocol=socket -uroot -NBe \
-            "SHOW VARIABLES LIKE 'validate_password_length';" 2>/dev/null |
-            grep -q validate_password_length; then
+# Debian/Ubuntu maintenance credentials may be stored here on
+# older installations. Keep this file private if it exists.
+if [[ -f /etc/mysql/debian.cnf ]]; then
+    chown root:root /etc/mysql/debian.cnf 2>/dev/null || true
+    chmod 600 /etc/mysql/debian.cnf 2>/dev/null || true
+fi
 
-            "$MYSQL_CLI" --protocol=socket -uroot -e \
-                "SET GLOBAL validate_password_length = 14;" 2>/dev/null || true
-
-            echo "[+] MySQL validate_password_length set to 14."
-
-        else
-
-            echo "[!] MySQL validate_password component/plugin is not active."
-            echo "[!] Minimum password length could not be enforced automatically."
-
-        fi
-
-    else
-
-        if "$MYSQL_CLI" --protocol=socket -uroot -NBe \
-            "SHOW VARIABLES LIKE 'simple_password_check_minimal_length';" 2>/dev/null |
-            grep -q simple_password_check_minimal_length; then
-
-            "$MYSQL_CLI" --protocol=socket -uroot -e \
-                "SET GLOBAL simple_password_check_minimal_length = 14;" 2>/dev/null || true
-
-            echo "[+] MariaDB simple_password_check minimum length set to 14."
-
-        else
-
-            echo "[!] MariaDB simple_password_check plugin is not active."
-            echo "[!] Minimum password length could not be enforced automatically."
-
-        fi
-
-    fi
-
+# Secure MySQL/MariaDB log directory and existing log files.
+if [[ -d /var/log/mysql ]]; then
+    chown mysql:adm /var/log/mysql 2>/dev/null || chown mysql:mysql /var/log/mysql 2>/dev/null || true
+    chmod 750 /var/log/mysql 2>/dev/null || true
+    find /var/log/mysql -xdev -type f -exec chmod 640 {} + 2>/dev/null || true
 fi
 
 # ==========================================================
-# AUTHENTICATION / SECURE HASHING REVIEW
-#
-# The screenshot's "secure-auth=1" is obsolete/removed on
-# modern MySQL versions. Adding an unsupported directive can
-# stop MySQL from starting, so modern auth is verified instead.
+# ACL REVIEW + CLEANUP
 # ==========================================================
 
 echo
-echo "[*] Reviewing authentication plugins..."
+echo "[*] Checking /etc/mysql ACLs..."
 
-if [[ "$SQL_ACCESS" -eq 1 ]]; then
+if command -v getfacl >/dev/null 2>&1; then
+    getfacl -R -p /etc/mysql > "$BACKUP_DIR/mysql-acls-before.txt" 2>/dev/null || true
 
-    if [[ "$DB_TYPE" == "mysql" ]]; then
-        "$MYSQL_CLI" --protocol=socket -uroot -e \
-            "SELECT user,host,plugin FROM mysql.user ORDER BY user,host;" \
-            2>/dev/null || true
-
-        echo "[i] Prefer modern plugins such as caching_sha2_password."
-        echo "[i] 'secure-auth' is not forced because it is removed in modern MySQL."
-
-    else
-        "$MYSQL_CLI" --protocol=socket -uroot -e \
-            "SELECT User,Host,plugin FROM mysql.user ORDER BY User,Host;" \
-            2>/dev/null || true
-
-        echo "[i] MariaDB authentication plugin assignments shown above."
-        echo "[i] 'secure-auth' is version-dependent and is not forced blindly."
-    fi
-
-fi
-
-# ==========================================================
-# SUSPICIOUS UDF REVIEW
-#
-# UDFs can load shared libraries into the database server.
-# List them clearly. Do NOT blindly DROP every UDF because
-# legitimate applications may use them.
-# ==========================================================
-
-echo
-echo "=========================================================="
-echo "                 MYSQL/MARIADB UDF REVIEW"
-echo "=========================================================="
-
-UDF_REPORT="$BACKUP_DIR/udf-report.txt"
-: > "$UDF_REPORT"
-
-if [[ "$SQL_ACCESS" -eq 1 ]]; then
-
-    if "$MYSQL_CLI" --protocol=socket -uroot -NBe \
-        "SHOW TABLES FROM mysql LIKE 'func';" 2>/dev/null |
-        grep -q func; then
-
-        "$MYSQL_CLI" --protocol=socket -uroot -e \
-            "SELECT name,ret,dl,type FROM mysql.func;" \
-            2>/dev/null | tee "$UDF_REPORT" || true
-
-        UDF_COUNT="$(
-            "$MYSQL_CLI" --protocol=socket -uroot -NBe \
-                "SELECT COUNT(*) FROM mysql.func;" 2>/dev/null || echo 0
-        )"
-
-        if [[ "${UDF_COUNT:-0}" =~ ^[0-9]+$ ]] && (( UDF_COUNT > 0 )); then
-            echo
-            echo "[!] $UDF_COUNT UDF(s) registered."
-            echo "[!] Compare these with the README/application requirements."
-            echo "[!] To remove a confirmed malicious UDF:"
-            echo "    DROP FUNCTION function_name;"
-        else
-            echo "[+] No registered UDFs found in mysql.func."
-        fi
-
-    else
-        echo "[+] mysql.func table is not present on this version."
-    fi
-
-fi
-
-# Show plugin directory contents for manual review.
-if [[ "$SQL_ACCESS" -eq 1 ]]; then
-    PLUGIN_DIR="$(
-        "$MYSQL_CLI" --protocol=socket -uroot -NBe \
-            "SELECT @@plugin_dir;" 2>/dev/null || true
+    ACLS="$(
+        getfacl -R -p /etc/mysql 2>/dev/null |
+        grep -E '^(user|group):[^:]+' || true
     )"
 
-    if [[ -n "$PLUGIN_DIR" && -d "$PLUGIN_DIR" ]]; then
-        echo
-        echo "[*] Plugin directory: $PLUGIN_DIR"
-        find "$PLUGIN_DIR" -maxdepth 1 -type f -printf '%M %u:%g %p\n' \
-            2>/dev/null | tee "$BACKUP_DIR/plugin-directory.txt" || true
+    if [[ -n "$ACLS" ]]; then
+        echo "[!] Extended ACLs found:"
+        echo "$ACLS"
+
+        if command -v setfacl >/dev/null 2>&1; then
+            while IFS= read -r target; do
+                [[ -e "$target" ]] || continue
+                setfacl -b "$target" 2>/dev/null || true
+            done < <(find /etc/mysql -xdev \( -type f -o -type d \) -print)
+
+            echo "[+] Extended ACLs removed from /etc/mysql."
+        fi
+    else
+        echo "[+] No extended named-user/group ACLs found."
     fi
 fi
 
 # ==========================================================
-# ACCOUNT SECURITY REVIEW
+# APPARMOR + PACKAGE UPDATE CHECKS
 # ==========================================================
 
 echo
-echo "=========================================================="
-echo "                 DATABASE ACCOUNT REVIEW"
-echo "=========================================================="
+echo "[*] Checking MySQL/MariaDB AppArmor confinement..."
+
+APPARMOR_PROFILE=""
+for p in /etc/apparmor.d/usr.sbin.mysqld /etc/apparmor.d/usr.sbin.mariadbd; do
+    if [[ -e "$p" ]]; then
+        APPARMOR_PROFILE="$p"
+        break
+    fi
+done
+
+if [[ -n "$APPARMOR_PROFILE" ]] && command -v aa-enforce >/dev/null 2>&1; then
+    aa-enforce "$APPARMOR_PROFILE" >/dev/null 2>&1 || true
+    echo "[+] AppArmor profile set to enforce when supported:"
+    echo "    $APPARMOR_PROFILE"
+elif [[ -n "$APPARMOR_PROFILE" ]]; then
+    echo "[i] AppArmor profile exists but aa-enforce is unavailable."
+else
+    echo "[i] No MySQL/MariaDB AppArmor profile found."
+fi
+
+echo
+echo "[*] Checking whether database packages are held from updates..."
+
+if command -v apt-mark >/dev/null 2>&1; then
+    HELD_DB_PACKAGES="$(
+        apt-mark showhold 2>/dev/null |
+        grep -Ei '^(mysql|mariadb|percona)' || true
+    )"
+
+    if [[ -n "$HELD_DB_PACKAGES" ]]; then
+        echo "[!] Database packages currently held:"
+        echo "$HELD_DB_PACKAGES"
+        echo "[!] Review before unholding; holds may be intentional."
+    else
+        echo "[+] No MySQL/MariaDB packages are held."
+    fi
+fi
+
+# ==========================================================
+# GENERAL ACCOUNT / UDF REVIEW
+#
+# We list these rather than blindly deleting legitimate accounts/functions.
+# ==========================================================
 
 if [[ "$SQL_ACCESS" -eq 1 ]]; then
 
-    echo "[*] Accounts and allowed hosts:"
+    echo
+    echo "=========================================================="
+    echo "                  DATABASE USER REVIEW"
+    echo "=========================================================="
 
-    if [[ "$DB_TYPE" == "mysql" ]]; then
-        "$MYSQL_CLI" --protocol=socket -uroot -e \
-            "SELECT user,host,plugin FROM mysql.user ORDER BY user,host;" \
-            2>/dev/null || true
-    else
-        "$MYSQL_CLI" --protocol=socket -uroot -e \
-            "SELECT User,Host,plugin FROM mysql.user ORDER BY User,Host;" \
-            2>/dev/null || true
-    fi
+    "$MYSQL_CLI" --protocol=socket -uroot -e \
+        "SELECT User,Host,plugin FROM mysql.user ORDER BY User,Host;" \
+        2>/dev/null || true
 
     echo
-    echo "[*] Anonymous accounts:"
+    echo "[*] Anonymous users:"
     "$MYSQL_CLI" --protocol=socket -uroot -NBe \
         "SELECT User,Host FROM mysql.user WHERE User='';" \
         2>/dev/null || true
 
     echo
-    echo "[*] Root accounts reachable from non-local hosts:"
+    echo "[*] Root accounts on non-local hosts:"
     "$MYSQL_CLI" --protocol=socket -uroot -NBe \
         "SELECT User,Host FROM mysql.user
          WHERE User='root'
@@ -464,46 +515,89 @@ if [[ "$SQL_ACCESS" -eq 1 ]]; then
         2>/dev/null || true
 
     echo
-    echo "[!] Review unexpected users/hosts against the README."
-    echo "[!] The script does not automatically delete database accounts."
+    echo "[*] Accounts allowing connections from any host (%):"
+    "$MYSQL_CLI" --protocol=socket -uroot -NBe \
+        "SELECT User,Host FROM mysql.user WHERE Host='%';" \
+        2>/dev/null || true
+
+    echo
+    echo "[*] Accounts with empty authentication strings (review carefully):"
+    "$MYSQL_CLI" --protocol=socket -uroot -NBe \
+        "SELECT User,Host,plugin
+         FROM mysql.user
+         WHERE (authentication_string='' OR authentication_string IS NULL);" \
+        2>/dev/null || true
+
+    echo
+    echo "=========================================================="
+    echo "                     UDF REVIEW"
+    echo "=========================================================="
+
+    if "$MYSQL_CLI" --protocol=socket -uroot -NBe \
+        "SHOW TABLES FROM mysql LIKE 'func';" 2>/dev/null |
+        grep -q func; then
+
+        "$MYSQL_CLI" --protocol=socket -uroot -e \
+            "SELECT name,ret,dl,type FROM mysql.func;" \
+            2>/dev/null || true
+
+        echo
+        echo "[!] Review unexpected UDF libraries against the README."
+        echo "[!] Remove only confirmed unauthorized functions."
+
+    fi
 
 fi
 
 # ==========================================================
-# VALIDATE CONFIGURATION
+# REMOVE DEFAULT INSECURE DATABASE ARTIFACTS
+#
+# These are the standard mysql_secure_installation cleanup items
+# that are broadly safe:
+#   - anonymous DB users
+#   - default test database and test_% grants
+#
+# Root accounts and application users are NOT deleted automatically.
+# ==========================================================
+
+if [[ "$SQL_ACCESS" -eq 1 ]]; then
+    echo
+    echo "[*] Removing anonymous database users and default test database..."
+
+    "$MYSQL_CLI" --protocol=socket -uroot <<'SQL' >/dev/null 2>&1 || true
+DELETE FROM mysql.user WHERE User='';
+DROP DATABASE IF EXISTS test;
+DELETE FROM mysql.db WHERE Db='test' OR Db LIKE 'test\_%';
+FLUSH PRIVILEGES;
+SQL
+
+    echo "[+] Anonymous users/test database cleanup attempted."
+fi
+
+# ==========================================================
+# VALIDATE CONFIG
+#
+# --verbose --help causes the daemon to parse option files.
+# If parsing fails, restore the backup before restart.
 # ==========================================================
 
 echo
 echo "=========================================================="
-echo "               VALIDATING DATABASE CONFIG"
+echo "                VALIDATING CONFIGURATION"
 echo "=========================================================="
 
-VALIDATED=0
+VALIDATE_LOG="$BACKUP_DIR/validation.txt"
 
-if [[ "$DB_TYPE" == "mysql" ]]; then
-
-    if "$DB_DAEMON" --help --verbose >/dev/null 2>"$BACKUP_DIR/config-validation.txt"; then
-        VALIDATED=1
-    fi
-
-else
-
-    if "$DB_DAEMON" --help --verbose >/dev/null 2>"$BACKUP_DIR/config-validation.txt"; then
-        VALIDATED=1
-    fi
-
-fi
-
-if [[ "$VALIDATED" -ne 1 ]]; then
-    echo "[!] Database daemon rejected configuration."
-    cat "$BACKUP_DIR/config-validation.txt" 2>/dev/null || true
+if ! "$DB_DAEMON" --verbose --help >/dev/null 2>"$VALIDATE_LOG"; then
+    echo "[!] Config validation failed:"
+    cat "$VALIDATE_LOG" || true
     restore_backup
 fi
 
 echo "[+] Configuration parse check passed."
 
 # ==========================================================
-# RESTART AND VERIFY SERVICE
+# RESTART
 # ==========================================================
 
 echo
@@ -520,74 +614,49 @@ fi
 echo "[+] $DB_SERVICE is active."
 
 # ==========================================================
-# RUNTIME VERIFICATION
+# FINAL SUMMARY
 # ==========================================================
 
 echo
 echo "=========================================================="
-echo "                  SECURITY SUMMARY"
+echo "                     FINAL SUMMARY"
 echo "=========================================================="
 
 echo
-echo "---- Hardened config -------------------------------------"
-cat "$HARDEN_CONF"
-
-if [[ "$SQL_ACCESS" -eq 1 ]]; then
-
-    echo
-    echo "---- Runtime variables -----------------------------------"
-
-    "$MYSQL_CLI" --protocol=socket -uroot -e "
-SHOW VARIABLES WHERE Variable_name IN (
- 'bind_address',
- 'require_secure_transport',
- 'local_infile',
- 'skip_symbolic_links',
- 'symbolic_links',
- 'log_raw',
- 'secure_file_priv'
-);" 2>/dev/null || true
-
-    echo
-    echo "---- Password policy variables ---------------------------"
-
-    "$MYSQL_CLI" --protocol=socket -uroot -e "
-SHOW VARIABLES
-WHERE Variable_name LIKE 'validate_password%'
-   OR Variable_name LIKE 'simple_password_check%';
-" 2>/dev/null || true
-
-fi
+echo "---- Edited file -----------------------------------------"
+echo "$SERVER_CONF"
 
 echo
-echo "---- File permissions ------------------------------------"
+echo "---- Relevant settings -----------------------------------"
 
-stat -c '%A %a %U:%G %n' \
-    /etc/mysql/my.cnf \
-    "$HARDEN_CONF" \
-    2>/dev/null || true
+awk '
+BEGIN { in_mysqld=0 }
+/^[[:space:]]*\[mysqld\][[:space:]]*$/ { in_mysqld=1; print; next }
+/^[[:space:]]*\[[^]]+\][[:space:]]*$/ {
+    if (in_mysqld) exit
+}
+in_mysqld &&
+/^[[:space:]]*(user|bind-address|mysqlx-bind-address|require_secure_transport|tls_version|local-infile|skip-symbolic-links|symbolic-links|log-raw|safe-user-create|secure-file-priv|max_connections|default_password_lifetime|log_error|slow_query_log|slow_query_log_file|long_query_time)[[:space:]]*(=|$)/ {
+    print
+}
+' "$SERVER_CONF"
 
 echo
-echo "---- Listening sockets -----------------------------------"
-
-ss -lntp 2>/dev/null | grep -E '(:3306|:33060)[[:space:]]' || true
+echo "---- Listening database sockets --------------------------"
+ss -lntp 2>/dev/null | grep -E '(:3306|:33060)[[:space:]]' || \
+    echo "No standard MySQL/MariaDB TCP listener displayed."
 
 echo
-echo "---- Firewall note ---------------------------------------"
-echo "Database bind-address is set to 127.0.0.1."
-echo "No inbound UFW database rule was added."
-echo "If the README explicitly requires remote DB access, review bind-address"
-echo "and firewall rules before changing either."
+echo "---- Config permissions ----------------------------------"
+stat -c '%A %a %U:%G %n' "$SERVER_CONF" 2>/dev/null || true
 
 echo
 echo "=========================================================="
-echo "[+] MySQL/MariaDB hardening completed."
-echo "[+] Detected server: $DB_TYPE"
-echo "[+] Backup directory: $BACKUP_DIR"
+echo "[+] Hardening complete."
+echo "[+] Database: $DB_TYPE"
+echo "[+] Backup: $BACKUP_DIR/mysql"
 echo
-echo "Manual review still required for:"
-echo "  - authorized database users/hosts"
-echo "  - suspicious UDFs/plugins"
-echo "  - whether remote database access is required by the README"
-echo "  - password-policy plugin/component availability"
+echo "The existing configuration format/comments were preserved."
+echo "Only existing security values were changed or missing lines"
+echo "were inserted into the existing [mysqld] section."
 echo "=========================================================="
