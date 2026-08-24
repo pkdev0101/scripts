@@ -76,6 +76,11 @@ for file in \
     /etc/default/grub \
     /boot/grub/grub.cfg \
     /etc/samba/smb.conf \
+    /etc/apache2/apache2.conf \
+    /etc/apache2/conf-available/security.conf \
+    /etc/mysql/my.cnf \
+    /etc/mysql/mysql.conf.d/mysqld.cnf \
+    /etc/mysql/mariadb.conf.d/50-server.cnf \
     /etc/vsftpd.conf \
     /etc/crontab \
     /etc/anacrontab \
@@ -176,7 +181,91 @@ if [[ -d /etc/pam.d ]]; then
 fi
 
 echo "Securing service configuration files"
-secure_path /etc/samba/smb.conf root:root 644
+
+# ---- Samba -------------------------------------------------
+if [[ -d /etc/samba ]]; then
+    echo "Securing Samba configuration"
+    secure_path /etc/samba root:root 755
+    secure_path /etc/samba/smb.conf root:root 644
+
+    if [[ -d /etc/samba/tls ]]; then
+        secure_path /etc/samba/tls root:root 755
+        while IFS= read -r -d '' f; do
+            case "$f" in
+                *.key) secure_path "$f" root:root 600 ;;
+                *.crt|*.pem) secure_path "$f" root:root 644 ;;
+                *) chmod go-w "$f" 2>/dev/null || true ;;
+            esac
+        done < <(find /etc/samba/tls -xdev -maxdepth 1 -type f -print0 2>/dev/null)
+    fi
+
+    if [[ -d /var/lib/samba/private ]]; then
+        secure_path /var/lib/samba/private root:root 700
+        find /var/lib/samba/private -xdev -type f -exec chmod go-rwx {} + 2>/dev/null || true
+    fi
+
+    # Do not rewrite ownership/modes of all shares because each share may have
+    # different valid users/groups. Only remove world-write from the common root.
+    if [[ -d /srv/samba ]]; then
+        chmod o-w /srv/samba 2>/dev/null || true
+    fi
+fi
+
+# ---- Apache ------------------------------------------------
+if [[ -d /etc/apache2 ]]; then
+    echo "Securing Apache configuration"
+    secure_path /etc/apache2 root:root 755
+    secure_path /etc/apache2/apache2.conf root:root 644
+
+    while IFS= read -r -d '' f; do
+        chown root:root "$f"
+        chmod go-w "$f"
+    done < <(find /etc/apache2 -xdev -type f \( -name '*.conf' -o -name '*.load' \) -print0 2>/dev/null)
+
+    while IFS= read -r -d '' d; do
+        chown root:root "$d"
+        chmod go-w "$d"
+        chmod u+rwx "$d"
+    done < <(find /etc/apache2 -xdev -type d -print0 2>/dev/null)
+
+    if [[ -d /var/www ]]; then
+        chmod o-w /var/www 2>/dev/null || true
+        find /var/www -xdev \( -type f -o -type d \) -perm -0002 -exec chmod o-w {} + 2>/dev/null || true
+    fi
+fi
+
+# ---- MySQL / MariaDB --------------------------------------
+if [[ -d /etc/mysql ]]; then
+    echo "Securing MySQL/MariaDB configuration"
+    secure_path /etc/mysql root:root 755
+
+    while IFS= read -r -d '' f; do
+        chown root:root "$f"
+        chmod 644 "$f"
+    done < <(find /etc/mysql -xdev -type f \( -name '*.cnf' -o -name '*.conf' \) -print0 2>/dev/null)
+
+    if [[ -f /etc/mysql/debian.cnf ]]; then
+        secure_path /etc/mysql/debian.cnf root:root 600
+    fi
+
+    if [[ -d /var/lib/mysql ]]; then
+        secure_path /var/lib/mysql mysql:mysql 750
+    fi
+
+    if [[ -d /var/lib/mysql-files ]]; then
+        secure_path /var/lib/mysql-files mysql:mysql 750
+    fi
+
+    if [[ -d /var/log/mysql ]]; then
+        if getent group adm >/dev/null 2>&1; then
+            secure_path /var/log/mysql mysql:adm 750
+        else
+            secure_path /var/log/mysql mysql:mysql 750
+        fi
+        find /var/log/mysql -xdev -type f -exec chmod 640 {} + 2>/dev/null || true
+    fi
+fi
+
 secure_path /etc/vsftpd.conf root:root 600
 secure_path /srv/ftp root:root 755
 secure_path /etc/apparmor root:root 755
@@ -207,7 +296,7 @@ echo "Securing cron configuration"
 # /etc/cron.d is a directory. It needs execute permission, so use 700
 # for the directory and 600 for the files inside it.
 if [[ -d /etc/cron.d ]]; then
-    secure_path /etc/cron.d root:root 600
+    secure_path /etc/cron.d root:root 700
     while IFS= read -r -d '' f; do
         secure_path "$f" root:root 600
     done < <(find /etc/cron.d -maxdepth 1 -type f -print0 2>/dev/null)
@@ -310,6 +399,38 @@ if command -v visudo >/dev/null 2>&1; then
     visudo -cf /etc/sudoers || true
 fi
 
+echo "Checking Samba permissions"
+FOUND_SAMBA_PERMS=""
+if [[ -d /etc/samba ]]; then
+    FOUND_SAMBA_PERMS=$(find /etc/samba -xdev -type f -perm /022 \
+        -exec stat -c "%n %U:%G %a" {} \; 2>/dev/null) || true
+    if command -v testparm >/dev/null 2>&1 && [[ -f /etc/samba/smb.conf ]]; then
+        testparm -s 2>/dev/null | grep -iE '^[[:space:]]*path[[:space:]]*=' || true
+    fi
+fi
+
+echo "Checking Apache permissions"
+FOUND_APACHE_PERMS=""
+FOUND_WEB_WRITABLE=""
+if [[ -d /etc/apache2 ]]; then
+    FOUND_APACHE_PERMS=$(find /etc/apache2 -xdev -type f -perm /022 \
+        -exec stat -c "%n %U:%G %a" {} \; 2>/dev/null) || true
+    if [[ -d /var/www ]]; then
+        FOUND_WEB_WRITABLE=$(find /var/www -xdev \( -type f -o -type d \) -perm -0002 \
+            -exec stat -c "%n %U:%G %a" {} \; 2>/dev/null) || true
+    fi
+    if command -v apache2ctl >/dev/null 2>&1; then
+        apache2ctl configtest || true
+    fi
+fi
+
+echo "Checking MySQL/MariaDB permissions"
+FOUND_MYSQL_PERMS=""
+if [[ -d /etc/mysql ]]; then
+    FOUND_MYSQL_PERMS=$(find /etc/mysql -xdev -type f -perm /022 \
+        -exec stat -c "%n %U:%G %a" {} \; 2>/dev/null) || true
+fi
+
 echo "Done."
 echo "Backup of original files saved in: $BACKUP"
 echo "Log of every permission/ownership change (before -> after) saved in: $CHANGELOG"
@@ -334,6 +455,10 @@ FINDINGS_TOTAL=$(( \
     $(count_lines "$FOUND_WRITABLE_EXEC") + \
     $(count_lines "$FOUND_WRITABLE_LIB") + \
     $(count_lines "$FOUND_PERMISSIVE_LOG") \
+    + $(count_lines "${FOUND_SAMBA_PERMS:-}") \
+    + $(count_lines "${FOUND_APACHE_PERMS:-}") \
+    + $(count_lines "${FOUND_WEB_WRITABLE:-}") \
+    + $(count_lines "${FOUND_MYSQL_PERMS:-}") \
 ))
 
 print_finding_block() {
@@ -362,4 +487,8 @@ print_finding_block "Files in system dirs owned by non-system users"     "$FOUND
 print_finding_block "Executables writable by group/other"                "$FOUND_WRITABLE_EXEC"   "$RED"
 print_finding_block "Library files writable by group/other"              "$FOUND_WRITABLE_LIB"    "$RED"
 print_finding_block "Overly permissive log files"                        "$FOUND_PERMISSIVE_LOG"  "$YELLOW"
+print_finding_block "Writable Samba configuration files"                "${FOUND_SAMBA_PERMS:-}" "$RED"
+print_finding_block "Writable Apache configuration files"               "${FOUND_APACHE_PERMS:-}" "$RED"
+print_finding_block "World-writable Apache web content"                 "${FOUND_WEB_WRITABLE:-}" "$RED"
+print_finding_block "Writable MySQL/MariaDB configuration files"        "${FOUND_MYSQL_PERMS:-}" "$RED"
 echo "$BAR"
