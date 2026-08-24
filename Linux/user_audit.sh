@@ -242,6 +242,189 @@ fi
 
 echo
 echo "======================"
+echo "Home-directory file review"
+echo "(This does NOT call a file unauthorized automatically. It marks files that are"
+echo " unusual, security-sensitive, executable, hidden persistence locations, or not"
+echo " part of the normal /etc/skel top-level baseline so you can review them.)"
+
+HOME_FILE_FINDINGS=$(
+    awk -F: -v min="$UID_MIN" -v max="$UID_MAX" '
+        $3 >= min && $3 <= max && $1 != "nobody" {print $1":"$6}
+    ' /etc/passwd |
+    while IFS=: read -r u home; do
+        [ -n "$u" ] || continue
+        [ -d "$home" ] || continue
+
+        echo "USER:$u:HOME:$home"
+
+        # ----------------------------------------------------------
+        # 1. Top-level entries that are not part of /etc/skel.
+        #
+        # /etc/skel is the distro's baseline for newly-created homes.
+        # A difference does NOT mean malicious; it simply gives you a
+        # short list of user-added or application-added entries.
+        # ----------------------------------------------------------
+        find "$home" -mindepth 1 -maxdepth 1 -printf '%f\n' 2>/dev/null |
+        sort |
+        while IFS= read -r entry; do
+            [ -n "$entry" ] || continue
+
+            case "$entry" in
+                .|..) continue ;;
+            esac
+
+            if [ ! -e "/etc/skel/$entry" ] && [ ! -L "/etc/skel/$entry" ]; then
+                printf 'REVIEW:%s:%s/%s:top-level-entry-not-in-/etc/skel\n' \
+                    "$u" "$home" "$entry"
+            fi
+        done
+
+        # ----------------------------------------------------------
+        # 2. Executable regular files in a user's home.
+        # Attackers commonly drop scripts/binaries in writable homes.
+        # ----------------------------------------------------------
+        find "$home" -xdev -type f -perm /111 \
+            -not -path "$home/.cache/*" \
+            -not -path "$home/.local/share/Trash/*" \
+            -printf 'REVIEW:'"$u"':%p:executable-file\n' 2>/dev/null
+
+        # ----------------------------------------------------------
+        # 3. Common script/source payload extensions.
+        # ----------------------------------------------------------
+        find "$home" -xdev -type f \
+            \( -iname '*.sh' -o -iname '*.bash' -o -iname '*.zsh' \
+               -o -iname '*.py' -o -iname '*.pl' -o -iname '*.rb' \
+               -o -iname '*.php' -o -iname '*.js' -o -iname '*.lua' \
+               -o -iname '*.so' -o -iname '*.bin' -o -iname '*.run' \) \
+            -not -path "$home/.cache/*" \
+            -not -path "$home/.local/share/Trash/*" \
+            -printf 'REVIEW:'"$u"':%p:script-or-executable-type\n' 2>/dev/null
+
+        # ----------------------------------------------------------
+        # 4. Hidden persistence / login-startup files.
+        # These are legitimate when expected, but very valuable to review.
+        # ----------------------------------------------------------
+        for f in \
+            "$home/.bashrc" \
+            "$home/.profile" \
+            "$home/.bash_profile" \
+            "$home/.bash_login" \
+            "$home/.zshrc" \
+            "$home/.xprofile" \
+            "$home/.xsession" \
+            "$home/.xsessionrc" \
+            "$home/.pam_environment" \
+            "$home/.config/autostart" \
+            "$home/.config/systemd/user" \
+            "$home/.local/bin" \
+            "$home/.ssh/rc"
+        do
+            if [ -e "$f" ] || [ -L "$f" ]; then
+                printf 'REVIEW:%s:%s:persistence-or-login-startup-location\n' "$u" "$f"
+            fi
+        done
+
+        # ----------------------------------------------------------
+        # 5. Suspicious symlinks leaving the user's home.
+        # ----------------------------------------------------------
+        find "$home" -xdev -type l -print0 2>/dev/null |
+        while IFS= read -r -d '' link; do
+            target="$(readlink -f -- "$link" 2>/dev/null || true)"
+            [ -n "$target" ] || {
+                printf 'REVIEW:%s:%s:broken-symlink\n' "$u" "$link"
+                continue
+            }
+
+            case "$target" in
+                "$home"|"$home"/*) ;;
+                *)
+                    printf 'REVIEW:%s:%s:symlink-points-outside-home->%s\n' \
+                        "$u" "$link" "$target"
+                    ;;
+            esac
+        done
+
+        # ----------------------------------------------------------
+        # 6. Files in the home not owned by the home user.
+        # Root-owned files may be legitimate, so flag for review.
+        # ----------------------------------------------------------
+        find "$home" -xdev -type f ! -user "$u" \
+            -not -path "$home/.cache/*" \
+            -printf 'REVIEW:'"$u"':%p:not-owned-by-user(owner=%u)\n' 2>/dev/null
+
+        # ----------------------------------------------------------
+        # 7. World-writable files or directories.
+        # ----------------------------------------------------------
+        find "$home" -xdev \( -type f -o -type d \) -perm -0002 \
+            -printf 'CRITICAL:'"$u"':%p:world-writable\n' 2>/dev/null
+
+        # ----------------------------------------------------------
+        # 8. SUID/SGID files inside a user's home.
+        # This is highly unusual and deserves immediate review.
+        # ----------------------------------------------------------
+        find "$home" -xdev -type f \( -perm -4000 -o -perm -2000 \) \
+            -printf 'CRITICAL:'"$u"':%p:SUID-or-SGID-file\n' 2>/dev/null
+
+        # ----------------------------------------------------------
+        # 9. Recently modified potentially security-relevant files.
+        # Seven days is just a triage window, not proof of compromise.
+        # ----------------------------------------------------------
+        find "$home" -xdev -type f -mtime -7 \
+            \( -name '.*' -o -perm /111 \
+               -o -iname '*.sh' -o -iname '*.py' -o -iname '*.pl' \
+               -o -iname '*.php' -o -iname '*.so' -o -iname '*.bin' \) \
+            -not -path "$home/.cache/*" \
+            -printf 'REVIEW:'"$u"':%p:recent-security-relevant-file\n' 2>/dev/null
+
+        # ----------------------------------------------------------
+        # 10. Package/archive/install artifacts that are worth review.
+        # ----------------------------------------------------------
+        find "$home" -xdev -type f \
+            \( -iname '*.deb' -o -iname '*.rpm' -o -iname '*.AppImage' \
+               -o -iname '*.tar' -o -iname '*.tar.gz' -o -iname '*.tgz' \
+               -o -iname '*.zip' -o -iname '*.7z' -o -iname '*.rar' \) \
+            -not -path "$home/.cache/*" \
+            -printf 'REVIEW:'"$u"':%p:package-or-archive\n' 2>/dev/null
+
+    done |
+    sort -u
+)
+
+if [ -n "$HOME_FILE_FINDINGS" ]; then
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+
+        severity="${line%%:*}"
+        rest="${line#*:}"
+
+        if [ "$severity" = "CRITICAL" ]; then
+            echo "${RED}CRITICAL HOME FILE: $rest${RESET}"
+        else
+            echo "${YELLOW}REVIEW HOME FILE: $rest${RESET}"
+        fi
+    done <<< "$HOME_FILE_FINDINGS"
+else
+    echo "No unusual home-directory file findings from these checks."
+fi
+
+echo
+echo "--- Useful manual follow-up commands ---"
+echo "Compare a user's top-level home entries with the distro baseline:"
+echo "  comm -13 <(find /etc/skel -mindepth 1 -maxdepth 1 -printf '%f\\n' | sort) \\"
+echo "           <(find /home/USER -mindepth 1 -maxdepth 1 -printf '%f\\n' | sort)"
+echo
+echo "Inspect a suspicious file:"
+echo "  stat /path/to/file"
+echo "  file /path/to/file"
+echo "  getfacl /path/to/file"
+echo "  dpkg -S /path/to/file 2>/dev/null || echo 'Not owned by a Debian package'"
+echo "  sha256sum /path/to/file"
+echo
+echo "Do not delete an item only because this audit marks it REVIEW."
+echo "Compare it with the README, expected applications, package ownership, and file contents."
+
+echo
+echo "======================"
 echo "Listing SSH authorized_keys per home directory (review each key - a planted key here"
 echo "is one of the most common real-world persistence backdoors)"
 AUTHKEYS_LIST=$(awk -F: -v min="$UID_MIN" -v max="$UID_MAX" '
@@ -448,11 +631,13 @@ CRIT_TOTAL=$(( \
     $(count_lines "$UID0_FOUND") + $(count_lines "$DUP_UIDS") + $(count_lines "$DUP_NAMES") + \
     $(count_lines "$EMPTY_PASS") + $(count_lines "$DANGLING_GID") + $(count_lines "$SUSPICIOUS_SHELLS") + \
     $(count_lines "$GROUP_PASSWORDS") + $(count_lines "$TRUST_FILES") + $(count_lines "$ROOT_EQUIV_HITS") + \
-    $(count_lines "$SUDOERS_NOPASSWD") + $(count_lines "$SUDOERS_DANGEROUS_ENV") + $(count_lines "$SUDOERS_BAD_OWNER") \
+    $(count_lines "$SUDOERS_NOPASSWD") + $(count_lines "$SUDOERS_DANGEROUS_ENV") + $(count_lines "$SUDOERS_BAD_OWNER") + \
+    $(printf '%s\n' "$HOME_FILE_FINDINGS" | grep -c '^CRITICAL:' || true) \
 ))
 WARN_TOTAL=$(( \
     $(count_lines "$DUP_GIDS") + $(count_lines "$BAD_SYS_SHELLS") + $(count_lines "$BAD_SHELLS") + \
-    $(count_lines "$NONLOGIN_IN_SHELLS_FILE") + $(count_lines "$HOME_ISSUES") + $(count_lines "$CRONTAB_HITS") \
+    $(count_lines "$NONLOGIN_IN_SHELLS_FILE") + $(count_lines "$HOME_ISSUES") + $(count_lines "$CRONTAB_HITS") + \
+    $(printf '%s\n' "$HOME_FILE_FINDINGS" | grep -c '^REVIEW:' || true) \
 ))
 
 BAR="=============================================================="
