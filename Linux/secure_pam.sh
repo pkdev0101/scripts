@@ -33,6 +33,7 @@ COMMON_PASSWORD="/etc/pam.d/common-password"
 COMMON_ACCOUNT="/etc/pam.d/common-account"
 PWQUALITY="/etc/security/pwquality.conf"
 FAILLOCK="/etc/security/faillock.conf"
+LIMITS_CONF="/etc/security/limits.conf"
 
 echo "=========================================================="
 echo "                  PAM SECURITY HARDENING"
@@ -182,7 +183,7 @@ set_kv "$PWQUALITY" "dcredit" "-1"
 set_kv "$PWQUALITY" "ucredit" "-1"
 set_kv "$PWQUALITY" "lcredit" "-1"
 set_kv "$PWQUALITY" "ocredit" "-1"
-set_kv "$PWQUALITY" "maxrepeat" "2"
+set_kv "$PWQUALITY" "maxrepeat" "3"
 set_kv "$PWQUALITY" "maxsequence" "3"
 set_kv "$PWQUALITY" "maxclassrepeat" "4"
 set_kv "$PWQUALITY" "usercheck" "1"
@@ -195,6 +196,40 @@ chown root:root "$PWQUALITY"
 chmod 644 "$PWQUALITY"
 
 echo "[+] Password-quality policy hardened."
+
+# ----------------------------------------------------------------------
+# LIMITS.CONF HARDENING
+#
+# Requested baseline:
+#   * hard core 0
+#   * hard maxlogins 10
+# ----------------------------------------------------------------------
+
+echo
+echo "[*] Hardening /etc/security/limits.conf ..."
+
+touch "$LIMITS_CONF"
+
+set_limits_line() {
+    local pattern="$1"
+    local replacement="$2"
+
+    if grep -qE "$pattern" "$LIMITS_CONF"; then
+        sed -i -E "s|$pattern.*|$replacement|" "$LIMITS_CONF"
+    else
+        printf '%s\n' "$replacement" >> "$LIMITS_CONF"
+    fi
+}
+
+set_limits_line '^[[:space:]]*\*[[:space:]]+hard[[:space:]]+core[[:space:]]+' '* hard core 0'
+set_limits_line '^[[:space:]]*\*[[:space:]]+hard[[:space:]]+maxlogins[[:space:]]+' '* hard maxlogins 10'
+
+chown root:root "$LIMITS_CONF"
+chmod 644 "$LIMITS_CONF"
+
+echo "[+] limits.conf hardened:"
+echo "    * hard core 0"
+echo "    * hard maxlogins 10"
 
 # ----------------------------------------------------------------------
 # FAILLOCK POLICY
@@ -505,6 +540,10 @@ grep -nE '^[[:space:]]*(retry|minlen|difok|dcredit|ucredit|lcredit|ocredit|maxre
     "$PWQUALITY" || true
 
 echo
+echo "---- limits.conf -----------------------------------------"
+grep -nE '^[[:space:]]*\*[[:space:]]+hard[[:space:]]+(core|maxlogins)[[:space:]]+'     "$LIMITS_CONF" || true
+
+echo
 echo "---- faillock.conf ---------------------------------------"
 grep -nE '^[[:space:]]*(deny|unlock_time|fail_interval|silent)[[:space:]]*=' \
     "$FAILLOCK" || true
@@ -516,7 +555,8 @@ stat -c '%A %a %U:%G %n' \
     "$COMMON_PASSWORD" \
     "$COMMON_ACCOUNT" \
     "$PWQUALITY" \
-    "$FAILLOCK" 2>/dev/null || true
+    "$FAILLOCK" \
+    "$LIMITS_CONF" 2>/dev/null || true
 
 echo
 echo "=========================================================="
