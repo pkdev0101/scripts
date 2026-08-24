@@ -507,6 +507,27 @@ cp -a -- "$USERS_FILE" "$ADMINS_FILE" "$BACKUP_DIR/"
 echo "Backup completed."
 
 # ------------------------------------------------------------
+# YESCRYPT configuration helper
+# Must be defined before the top-level call below.
+# ------------------------------------------------------------
+
+set_login_defs_yescrypt() {
+    local file="/etc/login.defs"
+
+    [[ -f "$file" ]] || return 0
+
+    if grep -qE '^[[:space:]]*ENCRYPT_METHOD[[:space:]]+' "$file"; then
+        sed -i -E 's/^[[:space:]]*ENCRYPT_METHOD[[:space:]]+.*/ENCRYPT_METHOD YESCRYPT/' "$file"
+    else
+        printf '\nENCRYPT_METHOD YESCRYPT\n' >> "$file"
+    fi
+
+    chown root:root "$file"
+    chmod 644 "$file"
+    echo "Set ENCRYPT_METHOD YESCRYPT in /etc/login.defs"
+}
+
+# ------------------------------------------------------------
 # Enforce YESCRYPT for new/reset local passwords
 # ------------------------------------------------------------
 
@@ -681,22 +702,6 @@ ensure_private_primary_group() {
             done
             ;;
     esac
-}
-
-set_login_defs_yescrypt() {
-    local file="/etc/login.defs"
-
-    [[ -f "$file" ]] || return 0
-
-    if grep -qE '^[[:space:]]*ENCRYPT_METHOD[[:space:]]+' "$file"; then
-        sed -i -E 's/^[[:space:]]*ENCRYPT_METHOD[[:space:]]+.*/ENCRYPT_METHOD YESCRYPT/' "$file"
-    else
-        printf '\nENCRYPT_METHOD YESCRYPT\n' >> "$file"
-    fi
-
-    chown root:root "$file"
-    chmod 644 "$file"
-    echo "Set ENCRYPT_METHOD YESCRYPT in /etc/login.defs"
 }
 
 shadow_hash_field() {
