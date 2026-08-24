@@ -1,5 +1,15 @@
 #!/usr/bin/env bash
 # Secure and configure vsftpd on Ubuntu 24.04.
+#
+# Explicitly ensures the first TWO screenshot requirements:
+#   1) Local users are enabled:
+#        local_enable=YES
+#   2) Local users are chrooted:
+#        chroot_local_user=YES
+#
+# The third screenshot requirement about a special upload group is
+# intentionally NOT configured here.
+#
 # Required services kept: vsftpd, auditd, and UFW.
 # fail2ban is optional and is skipped if unavailable.
 
@@ -9,7 +19,7 @@ umask 077
 
 if [[ ${EUID:-$(id -u)} -ne 0 ]]; then
     echo "Run this script with sudo:"
-    echo "  sudo ./vsftpd_fixed.sh"
+    echo "  sudo ./vsftpd_fixed_local_chroot.sh"
     exit 1
 fi
 
@@ -108,19 +118,31 @@ echo "Writing secure vsftpd configuration"
 echo "================================"
 
 cat > "$CONFIG" <<EOF
-# Managed by vsftpd_fixed.sh
+# Managed by vsftpd_fixed_local_chroot.sh
 
 listen=YES
 listen_ipv6=NO
 listen_port=21
 
-anonymous_enable=NO
+# Screenshot requirement #1:
+# Permit authorized local Unix users to authenticate to FTP.
 local_enable=YES
+
+# Anonymous FTP remains disabled.
+anonymous_enable=NO
+
+# Write access remains disabled globally because the screenshot's third
+# requirement (special upload group) is intentionally not configured.
 write_enable=NO
 local_umask=027
 
 local_root=${FTP_ROOT}
+
+# Screenshot requirement #2:
+# Chroot local users so they cannot browse outside the FTP root.
 chroot_local_user=YES
+
+# Keep the chroot itself non-writable for safer vsftpd behavior.
 allow_writeable_chroot=NO
 
 dirmessage_enable=YES
@@ -266,7 +288,7 @@ echo "================================"
 VSFTPD_BIN="$(command -v vsftpd || echo /usr/sbin/vsftpd)"
 
 {
-    echo "# Managed by vsftpd_fixed.sh"
+    echo "# Managed by vsftpd_fixed_local_chroot.sh"
 
     for entry in \
         "$VSFTPD_BIN|wa|vsftpd_binary" \
@@ -320,14 +342,23 @@ if ! systemctl restart vsftpd; then
     exit 1
 fi
 
+# Explicitly validate the two screenshot requirements plus the rest
+# of the important secure baseline.
 REQUIRED_SETTINGS=(
     "listen=YES"
     "listen_ipv6=NO"
     "anonymous_enable=NO"
+
+    # Requirement #1
     "local_enable=YES"
+
     "write_enable=NO"
     "local_root=${FTP_ROOT}"
+
+    # Requirement #2
     "chroot_local_user=YES"
+
+    "allow_writeable_chroot=NO"
     "xferlog_enable=YES"
     "log_ftp_protocol=YES"
     "dual_log_enable=YES"
@@ -357,6 +388,27 @@ fi
 
 echo
 echo "================================"
+echo "Screenshot requirement check"
+echo "================================"
+
+if grep -Fxq "local_enable=YES" "$CONFIG"; then
+    echo "PASS: local FTP users are enabled."
+else
+    echo "FAIL: local_enable=YES is missing."
+    exit 1
+fi
+
+if grep -Fxq "chroot_local_user=YES" "$CONFIG"; then
+    echo "PASS: local FTP users are chrooted."
+else
+    echo "FAIL: chroot_local_user=YES is missing."
+    exit 1
+fi
+
+echo "INFO: special upload-group configuration was intentionally not added."
+
+echo
+echo "================================"
 echo "Final status"
 echo "================================"
 
@@ -377,6 +429,10 @@ openssl x509 -in "$CERT_FILE" -noout -subject -issuer -dates
 echo
 echo "Configuration and key permissions:"
 stat -c '%A %a %U:%G %n' "$CONFIG" "$CERT_FILE" "$KEY_FILE"
+
+echo
+echo "Required screenshot settings:"
+grep -E '^(local_enable|chroot_local_user)=' "$CONFIG" || true
 
 echo
 echo "Recent vsftpd log entries:"
