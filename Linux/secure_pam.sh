@@ -11,7 +11,7 @@ set -euo pipefail
 #   - hardens password quality
 #   - enables password history (remember=5)
 #   - configures pam_faillock with deny=5 and a 15-minute unlock
-#   - configures a 4-second failed-auth delay
+#   - enforces: auth required pam_faildelay.so delay=4000000
 #   - fixes common PAM/config file ownership and permissions
 #   - verifies required PAM modules exist
 #   - prints the final active PAM rules
@@ -417,7 +417,7 @@ if insert_at is None:
 
 stack = [
     "# PAM hardening managed auth stack\n",
-    "auth optional pam_faildelay.so delay=4000000\n",
+    "auth required pam_faildelay.so delay=4000000\n",
     "auth required pam_faillock.so preauth silent\n",
     "auth [success=1 default=bad] pam_unix.so\n",
     "auth [default=die] pam_faillock.so authfail\n",
@@ -489,6 +489,13 @@ done
 # Catch the common typo from the source checklist.
 if grep -RniE '\bsucsess\b' /etc/pam.d 2>/dev/null; then
     echo "[!] Invalid PAM control keyword 'sucsess' found."
+    restore_backup
+fi
+
+# Verify the exact failed-login delay rule required by the checklist/scoring:
+#   auth required pam_faildelay.so delay=4000000
+if ! grep -qE '^[[:space:]]*auth[[:space:]]+required[[:space:]]+pam_faildelay\.so[[:space:]]+delay=4000000([[:space:]]|$)' "$COMMON_AUTH"; then
+    echo "[!] Required 4-second pam_faildelay rule is missing from $COMMON_AUTH"
     restore_backup
 fi
 
