@@ -525,13 +525,39 @@ if ! grep -qE '^[[:space:]]*auth[[:space:]]+required[[:space:]]+pam_faildelay\.s
 fi
 
 # Verify password-complexity rule exists before pam_unix.
-PWQ_LINE="$(grep -nE '^[[:space:]]*password[[:space:]]+requisite[[:space:]]+pam_pwquality\.so.*minlen=(1[2-9]|[2-9][0-9]+).*ucredit=-1.*lcredit=-1.*dcredit=-1.*ocredit=-1.*maxrepeat=2.*maxsequence=3.*maxclassrepeat=4.*gecoscheck=1.*enforce_for_root' "$COMMON_PASSWORD" | head -n1 | cut -d: -f1 || true)"
-UNIX_LINE="$(grep -nE '^[[:space:]]*password[[:space:]].*pam_unix\.so' "$COMMON_PASSWORD" | head -n1 | cut -d: -f1 || true)"
+#
+# IMPORTANT: do not verify all options with one order-sensitive regex.
+# The PAM line may contain the same valid options in a different order.
+PWQ_LINE="$(grep -nE '^[[:space:]]*password[[:space:]]+requisite[[:space:]]+pam_pwquality\.so([[:space:]]|$)' "$COMMON_PASSWORD" | head -n1 | cut -d: -f1 || true)"
+UNIX_LINE="$(grep -nE '^[[:space:]]*password[[:space:]].*pam_unix\.so([[:space:]]|$)' "$COMMON_PASSWORD" | head -n1 | cut -d: -f1 || true)"
 
 if [[ -z "$PWQ_LINE" || -z "$UNIX_LINE" || "$PWQ_LINE" -ge "$UNIX_LINE" ]]; then
-    echo "[!] pam_pwquality complexity rule is missing or is not before pam_unix."
+    echo "[!] pam_pwquality rule is missing or is not before pam_unix."
     restore_backup
 fi
+
+PWQ_ACTIVE="$(grep -E '^[[:space:]]*password[[:space:]]+requisite[[:space:]]+pam_pwquality\.so([[:space:]]|$)' "$COMMON_PASSWORD" | head -n1 || true)"
+
+for token in \
+    'retry=3' \
+    'minlen=14' \
+    'difok=4' \
+    'dcredit=-1' \
+    'ucredit=-1' \
+    'lcredit=-1' \
+    'ocredit=-1' \
+    'maxrepeat=2' \
+    'maxsequence=3' \
+    'maxclassrepeat=4' \
+    'reject_username' \
+    'gecoscheck=1' \
+    'enforce_for_root'
+do
+    if ! grep -qw -- "$token" <<<"$PWQ_ACTIVE"; then
+        echo "[!] pam_pwquality rule is missing required option: $token"
+        restore_backup
+    fi
+done
 
 # Verify the pwquality.conf values we explicitly manage.
 for spec in \
