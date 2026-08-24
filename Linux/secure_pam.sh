@@ -5,8 +5,7 @@ set -euo pipefail
 #
 # This script:
 #   - backs up PAM/security configuration before changing anything
-#   - reinstalls the core PAM packages
-#   - installs/reinstalls libpam-pwquality
+#   - verifies required PAM packages/modules are already installed (no apt/network changes)
 #   - removes "nullok"/"nullok_secure" from common-auth/common-password
 #   - hardens password quality
 #   - enables pam_pwhistory password reuse protection (remember=5)
@@ -83,25 +82,37 @@ restore_backup() {
 }
 
 # ----------------------------------------------------------------------
-# REINSTALL / INSTALL REQUIRED PAM PACKAGES
+# VERIFY REQUIRED PAM PACKAGES ARE PRESENT
 # ----------------------------------------------------------------------
+# Do NOT run apt update/install here. Competition images may have no network,
+# and PAM package reinstalls can overwrite intended local configuration.
 
 echo
-echo "[*] Reinstalling core PAM packages..."
+echo "[*] Verifying required PAM packages are installed..."
 
-export DEBIAN_FRONTEND=noninteractive
-
-apt-get update
-
-apt-get install --reinstall -y \
-    libpam0g \
-    libpam-modules \
-    libpam-modules-bin \
+REQUIRED_PACKAGES=(
+    libpam0g
+    libpam-modules
+    libpam-modules-bin
     libpam-runtime
+    libpam-pwquality
+)
 
-apt-get install -y libpam-pwquality
+PKG_MISSING=0
+for pkg in "${REQUIRED_PACKAGES[@]}"; do
+    if dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q 'ok installed'; then
+        echo "[+] $pkg is installed"
+    else
+        echo "[!] Required package is missing: $pkg"
+        PKG_MISSING=1
+    fi
+done
 
-echo "[+] PAM packages installed/reinstalled."
+if [[ "$PKG_MISSING" -ne 0 ]]; then
+    echo "[!] Install missing PAM package(s) from the approved repository, then rerun."
+    echo "[!] No PAM stack changes have been made yet."
+    exit 1
+fi
 
 # ----------------------------------------------------------------------
 # VERIFY REQUIRED MODULES EXIST
@@ -184,10 +195,10 @@ set_kv "$PWQUALITY" "dcredit" "-1"
 set_kv "$PWQUALITY" "ucredit" "-1"
 set_kv "$PWQUALITY" "lcredit" "-1"
 set_kv "$PWQUALITY" "ocredit" "-1"
-set_kv "$PWQUALITY" "maxrepeat" "3"
+set_kv "$PWQUALITY" "maxrepeat" "2"
 set_kv "$PWQUALITY" "maxsequence" "3"
 set_kv "$PWQUALITY" "maxclassrepeat" "4"
-set_kv "$PWQUALITY" "usercheck" "1"
+set_kv "$PWQUALITY" "usercheck" "1"  # reject passwords containing the username
 set_kv "$PWQUALITY" "gecoscheck" "1"
 set_kv "$PWQUALITY" "dictcheck" "1"
 set_kv "$PWQUALITY" "enforcing" "1"
@@ -280,7 +291,7 @@ lines = cleaned
 
 pwquality_line = (
     "password requisite pam_pwquality.so retry=3 minlen=14 difok=4 "
-    "dcredit=-1 ucredit=-1 lcredit=-1 ocredit=-1 maxrepeat=3 "
+    "dcredit=-1 ucredit=-1 lcredit=-1 ocredit=-1 maxrepeat=2 "
     "maxsequence=3 maxclassrepeat=4 reject_username gecoscheck=1 enforce_for_root\n"
 )
 
@@ -514,13 +525,34 @@ if ! grep -qE '^[[:space:]]*auth[[:space:]]+required[[:space:]]+pam_faildelay\.s
 fi
 
 # Verify password-complexity rule exists before pam_unix.
-PWQ_LINE="$(grep -nE '^[[:space:]]*password[[:space:]]+requisite[[:space:]]+pam_pwquality\.so.*minlen=(1[2-9]|[2-9][0-9]+).*ucredit=-1.*lcredit=-1.*dcredit=-1.*ocredit=-1' "$COMMON_PASSWORD" | head -n1 | cut -d: -f1 || true)"
+PWQ_LINE="$(grep -nE '^[[:space:]]*password[[:space:]]+requisite[[:space:]]+pam_pwquality\.so.*minlen=(1[2-9]|[2-9][0-9]+).*ucredit=-1.*lcredit=-1.*dcredit=-1.*ocredit=-1.*maxrepeat=2.*maxsequence=3.*maxclassrepeat=4.*gecoscheck=1.*enforce_for_root' "$COMMON_PASSWORD" | head -n1 | cut -d: -f1 || true)"
 UNIX_LINE="$(grep -nE '^[[:space:]]*password[[:space:]].*pam_unix\.so' "$COMMON_PASSWORD" | head -n1 | cut -d: -f1 || true)"
 
 if [[ -z "$PWQ_LINE" || -z "$UNIX_LINE" || "$PWQ_LINE" -ge "$UNIX_LINE" ]]; then
     echo "[!] pam_pwquality complexity rule is missing or is not before pam_unix."
     restore_backup
 fi
+
+# Verify the pwquality.conf values we explicitly manage.
+for spec in \
+    'minlen[[:space:]]*=[[:space:]]*14' \
+    'difok[[:space:]]*=[[:space:]]*4' \
+    'dcredit[[:space:]]*=[[:space:]]*-1' \
+    'ucredit[[:space:]]*=[[:space:]]*-1' \
+    'lcredit[[:space:]]*=[[:space:]]*-1' \
+    'ocredit[[:space:]]*=[[:space:]]*-1' \
+    'maxrepeat[[:space:]]*=[[:space:]]*2' \
+    'maxsequence[[:space:]]*=[[:space:]]*3' \
+    'maxclassrepeat[[:space:]]*=[[:space:]]*4' \
+    'usercheck[[:space:]]*=[[:space:]]*1' \
+    'gecoscheck[[:space:]]*=[[:space:]]*1' \
+    'enforce_for_root[[:space:]]*=[[:space:]]*1'
+do
+    if ! grep -qE "^[[:space:]]*$spec([[:space:]]*(#.*)?)?$" "$PWQUALITY"; then
+        echo "[!] Required pwquality setting is missing: $spec"
+        restore_backup
+    fi
+done
 
 # Verify password history is implemented using pam_pwhistory.
 if ! grep -qE '^[[:space:]]*password[[:space:]]+required[[:space:]]+pam_pwhistory\.so.*remember=5.*use_authtok' "$COMMON_PASSWORD"; then
