@@ -42,6 +42,17 @@ DELETE_ROOT_IMPOSTERS="${DELETE_ROOT_IMPOSTERS:-yes}"
 HOME_ROOT="${HOME_ROOT:-/home}"
 AUTHORIZED_HOME_MODE="${AUTHORIZED_HOME_MODE:-750}"
 
+# Password hashing policy.
+# YESCRYPT is the normal modern Ubuntu/Linux Mint password hashing scheme.
+PASSWORD_HASH_METHOD="${PASSWORD_HASH_METHOD:-YESCRYPT}"
+
+# Optional: provide a new main-user password without putting it in the script:
+#   sudo MAIN_USER_PASSWORD='New_Strong_Password' ./linux_users_admins_harden_yescrypt_groups.sh
+#
+# If MAIN_USER has a non-yescrypt password and this is unset, the script will
+# offer an interactive password reset instead of silently changing it.
+MAIN_USER_PASSWORD="${MAIN_USER_PASSWORD:-}"
+
 TIMESTAMP="$(date +%Y%m%d-%H%M%S)"
 BACKUP_DIR="/root/user-management-backup-$TIMESTAMP"
 
@@ -173,15 +184,64 @@ remove_root_imposter() {
     chage -E 0 -- "$user" >/dev/null 2>&1 || true
 
     if [[ "$DELETE_ROOT_IMPOSTERS" =~ ^([Yy][Ee][Ss]|[Yy]|1|true)$ ]]; then
-        # Deliberately do NOT use userdel -r. A UID-0 imposter may point to
-        # /root, and all UID-0 files appear root-owned.
+        # Do NOT use userdel -r for UID-0 imposters because a malicious account
+        # can point its home at /root or another sensitive path. Delete the
+        # account record first, then remove only a clearly safe dedicated
+        # /home/<username> path.
         if userdel -- "$user"; then
             echo "Deleted UID-0 imposter account record: $user"
         elif deluser -- "$user"; then
             echo "Deleted UID-0 imposter account record with deluser: $user"
         else
             echo "WARNING: Failed to delete UID-0 imposter account: $user"
+            return 1
         fi
+
+        # Verify the passwd/shadow entries are gone.
+        if awk -F: -v u="$user" '$1 == u {found=1} END {exit !found}' /etc/passwd; then
+            echo "ERROR: $user still exists in /etc/passwd after deletion."
+            return 1
+        else
+            echo "PASS: $user removed from /etc/passwd"
+        fi
+
+        if awk -F: -v u="$user" '$1 == u {found=1} END {exit !found}' /etc/shadow; then
+            echo "ERROR: $user still exists in /etc/shadow after deletion."
+            return 1
+        else
+            echo "PASS: $user removed from /etc/shadow"
+        fi
+
+        # Remove the home directory only if it is a dedicated safe path.
+        # Refuse /root, /, /home itself, symlinks to arbitrary locations,
+        # or any path outside /home.
+        if [[ -n "$home" && ( -e "$home" || -L "$home" ) ]]; then
+            if [[ "$home" == "/home/$user" && "$home" != "/home" && "$home" != "/" && "$home" != "/root" ]]; then
+                if [[ -L "$home" ]]; then
+                    rm -f -- "$home"
+                else
+                    rm -rf --one-file-system -- "$home"
+                fi
+                echo "Removed UID-0 imposter home directory: $home"
+            else
+                echo "WARNING: Refusing automatic home deletion for UID-0 imposter."
+                echo "         Unsafe or non-canonical home path: $home"
+            fi
+        fi
+
+        # Remove an unused same-name private group if one exists.
+        if group_exists "$user"; then
+            local gid
+            gid="$(getent group "$user" | awk -F: '{print $3}')"
+
+            if ! awk -F: -v gid="$gid" '$4 == gid {found=1} END {exit !found}' /etc/passwd &&
+               [[ -z "$(get_local_group_members "$user")" ]]; then
+                groupdel -- "$user" >/dev/null 2>&1 || true
+            fi
+        fi
+
+        pwck -r >/dev/null || echo "WARNING: pwck found an issue after deleting $user."
+        grpck -r >/dev/null || echo "WARNING: grpck found an issue after deleting $user."
     else
         echo "DELETE_ROOT_IMPOSTERS is disabled; $user was locked but not deleted."
     fi
@@ -447,6 +507,17 @@ cp -a -- "$USERS_FILE" "$ADMINS_FILE" "$BACKUP_DIR/"
 echo "Backup completed."
 
 # ------------------------------------------------------------
+# Enforce YESCRYPT for new/reset local passwords
+# ------------------------------------------------------------
+
+echo
+echo "========================================"
+echo "Configuring yescrypt password hashing"
+echo "========================================"
+
+set_login_defs_yescrypt
+
+# ------------------------------------------------------------
 # Detect and remove UID-0 root imposters
 # ------------------------------------------------------------
 
@@ -489,8 +560,12 @@ set_default_password() {
         return 0
     fi
 
-    printf '%s:%s\n' "$user" "$DEFAULT_PASSWORD" | chpasswd
-    echo "Password reset for $user"
+    if set_password_yescrypt "$user" "$DEFAULT_PASSWORD"; then
+        echo "Password reset for $user using yescrypt"
+    else
+        echo "ERROR: Could not enforce yescrypt for $user"
+        return 1
+    fi
 }
 
 create_user_if_missing() {
@@ -570,6 +645,189 @@ remove_user_from_group() {
         else
             echo "WARNING: Could not remove $user from $group"
         fi
+    fi
+}
+
+
+ensure_private_primary_group() {
+    local user="$1"
+    local current_primary private_gid
+
+    local_user_exists "$user" || return 0
+    current_primary="$(id -gn "$user" 2>/dev/null || true)"
+
+    # If a non-admin account uses sudo/admin/wheel as its PRIMARY group,
+    # gpasswd -d cannot fix it because primary groups are stored as a GID in
+    # /etc/passwd. Move it to a same-name private group instead.
+    case "$current_primary" in
+        sudo|admin|wheel)
+            echo "WARNING: $user uses privileged group '$current_primary' as its PRIMARY group."
+
+            if ! group_exists "$user"; then
+                groupadd -- "$user"
+                echo "Created private group for $user"
+            fi
+
+            usermod -g "$user" -- "$user"
+            echo "Changed $user primary group from $current_primary to $user"
+
+            # Remove any supplementary privileged memberships that remain.
+            for privileged_group in "${ADMIN_GROUPS[@]}"; do
+                group_exists "$privileged_group" || continue
+                if get_local_group_members "$privileged_group" | grep -Fxq -- "$user"; then
+                    gpasswd -d "$user" "$privileged_group" >/dev/null 2>&1 || true
+                    echo "Removed $user from supplementary group $privileged_group"
+                fi
+            done
+            ;;
+    esac
+}
+
+set_login_defs_yescrypt() {
+    local file="/etc/login.defs"
+
+    [[ -f "$file" ]] || return 0
+
+    if grep -qE '^[[:space:]]*ENCRYPT_METHOD[[:space:]]+' "$file"; then
+        sed -i -E 's/^[[:space:]]*ENCRYPT_METHOD[[:space:]]+.*/ENCRYPT_METHOD YESCRYPT/' "$file"
+    else
+        printf '\nENCRYPT_METHOD YESCRYPT\n' >> "$file"
+    fi
+
+    chown root:root "$file"
+    chmod 644 "$file"
+    echo "Set ENCRYPT_METHOD YESCRYPT in /etc/login.defs"
+}
+
+shadow_hash_field() {
+    local user="$1"
+    awk -F: -v u="$user" '$1 == u {print $2; exit}' /etc/shadow
+}
+
+has_usable_password_hash() {
+    local field="$1"
+
+    # Empty, !, !!, *, and locked-only markers are not usable password hashes.
+    [[ -n "$field" ]] || return 1
+    [[ "$field" != "!" && "$field" != "!!" && "$field" != "*" ]] || return 1
+
+    # Strip one or more leading lock markers before inspecting the stored hash.
+    field="${field#!}"
+    [[ "$field" == \$* ]] || return 1
+    return 0
+}
+
+is_yescrypt_hash() {
+    local field="$1"
+    while [[ "$field" == '!'* ]]; do
+        field="${field#!}"
+    done
+    [[ "$field" == '$y$'* ]]
+}
+
+set_password_yescrypt() {
+    local user="$1"
+    local password="$2"
+
+    # Prefer shadow-utils' explicit crypt method when available.
+    if chpasswd --help 2>&1 | grep -q -- '--crypt-method'; then
+        printf '%s:%s\n' "$user" "$password" | chpasswd -c "$PASSWORD_HASH_METHOD"
+    else
+        # On Ubuntu/Mint, chpasswd/PAM follows the configured pam_unix/login.defs
+        # hashing policy. We verify the resulting /etc/shadow prefix immediately.
+        printf '%s:%s\n' "$user" "$password" | chpasswd
+    fi
+
+    local field
+    field="$(shadow_hash_field "$user")"
+
+    if is_yescrypt_hash "$field"; then
+        echo "PASS: $user password is stored using yescrypt."
+        return 0
+    fi
+
+    echo "ERROR: $user password did not become a yescrypt hash."
+    echo "       Current hash prefix: ${field:0:12}"
+    return 1
+}
+
+rehash_main_user_if_needed() {
+    local field new1 new2
+
+    field="$(shadow_hash_field "$MAIN_USER")"
+
+    if ! has_usable_password_hash "$field"; then
+        echo "WARNING: MAIN_USER $MAIN_USER does not currently have a usable password hash."
+        echo "         Set one manually if this account is expected to use password login."
+        return 0
+    fi
+
+    if is_yescrypt_hash "$field"; then
+        echo "PASS: MAIN_USER $MAIN_USER already uses yescrypt."
+        return 0
+    fi
+
+    echo
+    echo "WARNING: MAIN_USER $MAIN_USER has a usable password hash that is NOT yescrypt."
+    echo "A password hash cannot be converted to yescrypt without setting a password again."
+
+    if [[ -n "$MAIN_USER_PASSWORD" ]]; then
+        set_password_yescrypt "$MAIN_USER" "$MAIN_USER_PASSWORD"
+        return
+    fi
+
+    if ask_yes_no "Set a new password for $MAIN_USER now so it can be re-hashed with yescrypt?"; then
+        while true; do
+            read -r -s -p "Enter NEW password for $MAIN_USER: " new1
+            echo
+            read -r -s -p "Confirm NEW password for $MAIN_USER: " new2
+            echo
+
+            if [[ -z "$new1" ]]; then
+                echo "Password cannot be empty."
+            elif [[ "$new1" != "$new2" ]]; then
+                echo "Passwords did not match. Try again."
+            else
+                set_password_yescrypt "$MAIN_USER" "$new1"
+                unset new1 new2
+                return
+            fi
+        done
+    else
+        echo "Skipped MAIN_USER password re-hash."
+        echo "The final audit will report the remaining non-yescrypt hash."
+    fi
+}
+
+audit_shadow_hashes() {
+    echo
+    echo "========================================"
+    echo "Auditing /etc/shadow password hashes"
+    echo "========================================"
+
+    local user field bad=0
+
+    while IFS=: read -r user field _; do
+        [[ -n "$user" ]] || continue
+
+        if ! has_usable_password_hash "$field"; then
+            echo "NO-USABLE-PASSWORD: $user"
+            continue
+        fi
+
+        if is_yescrypt_hash "$field"; then
+            echo "YESCRYPT: $user"
+        else
+            echo "NON-YESCRYPT: $user  prefix=${field:0:12}"
+            bad=1
+        fi
+    done < /etc/shadow
+
+    if [[ "$bad" -eq 0 ]]; then
+        echo "PASS: every usable password hash in /etc/shadow is yescrypt."
+    else
+        echo "WARNING: one or more usable password hashes are not yescrypt."
+        echo "         They must be reset to be re-hashed; hashes cannot be converted in place."
     fi
 }
 
@@ -904,6 +1162,11 @@ for admin in "${AUTH_ADMINS[@]}"; do
     harden_authorized_user "$admin"
 done
 
+# MAIN_USER is intentionally not assigned the shared DEFAULT_PASSWORD.
+# If its existing usable hash is not yescrypt, offer a secure interactive
+# password reset so it can be re-hashed.
+rehash_main_user_if_needed
+
 # ------------------------------------------------------------
 # Lock direct root password login
 # ------------------------------------------------------------
@@ -957,8 +1220,17 @@ for group in "${ADMIN_GROUPS[@]}"; do
         [[ -n "$member" ]] || continue
 
         if [[ -z "${AUTH_ADMIN_SET[$member]+x}" ]]; then
+            member_uid="$(id -u "$member" 2>/dev/null || echo 0)"
+            member_home="$(get_user_home "$member")"
+            member_shell="$(get_user_shell "$member")"
+
             echo "WARNING: $member uses $group as its PRIMARY group."
-            echo "         Review before changing its primary group."
+
+            if is_human_user "$member" "$member_uid" "$member_home" "$member_shell"; then
+                ensure_private_primary_group "$member"
+            else
+                echo "         System/service account detected; leaving primary group unchanged."
+            fi
         fi
     done
 done
@@ -1014,7 +1286,7 @@ for user in "${NORMAL_USERS[@]}"; do
 
         if get_primary_group_members "$group" | grep -Fxq -- "$user"; then
             echo "WARNING: Normal user $user uses $group as its PRIMARY group."
-            echo "         This requires changing the user's primary group manually."
+            ensure_private_primary_group "$user"
         fi
     done
 done
@@ -1081,6 +1353,26 @@ echo
 echo "UID-0 accounts:"
 awk -F: '$3 == 0 {print $1 ":" $3 ":" $6 ":" $7}' /etc/passwd
 
+echo
+echo "Final unauthorized-human-user check:"
+UNAUTHORIZED_REMAIN=0
+while IFS=: read -r name _ uid gid gecos home shell; do
+    [[ "$name" == "root" || "$name" == "nobody" ]] && continue
+
+    if (( uid >= UID_MIN_VALUE && uid <= UID_MAX_VALUE )) || \
+       { [[ "$home" == /home/* ]] && is_interactive_shell "$shell"; }; then
+
+        if [[ -z "${ALL_AUTHORIZED_SET[$name]+x}" ]]; then
+            echo "WARNING: unauthorized human user still present: $name uid=$uid home=$home shell=$shell"
+            UNAUTHORIZED_REMAIN=1
+        fi
+    fi
+done < /etc/passwd
+
+if [[ "$UNAUTHORIZED_REMAIN" -eq 0 ]]; then
+    echo "PASS: no unauthorized human users remain in /etc/passwd."
+fi
+
 if awk -F: '$3 == 0 && $1 != "root" {found=1} END {exit !found}' /etc/passwd; then
     echo "WARNING: UID-0 root imposters still exist."
 else
@@ -1131,6 +1423,32 @@ echo "Password status:"
 for user in "${ALL_AUTHORIZED[@]}"; do
     passwd -S "$user" 2>/dev/null || true
 done
+
+echo
+echo "Privileged supplementary-group verification:"
+for group in "${ADMIN_GROUPS[@]}"; do
+    group_exists "$group" || continue
+    echo "$group: $(getent group "$group" | awk -F: '{print $4}')"
+done
+
+echo
+echo "Normal-user privileged group verification:"
+for user in "${NORMAL_USERS[@]}"; do
+    local_user_exists "$user" || continue
+    groups_now="$(id -nG "$user" 2>/dev/null || true)"
+    primary_now="$(id -gn "$user" 2>/dev/null || true)"
+
+    for privileged_group in "${ADMIN_GROUPS[@]}"; do
+        if tr ' ' '\n' <<<"$groups_now" | grep -Fxq -- "$privileged_group"; then
+            echo "WARNING: normal user $user still has access to privileged group $privileged_group"
+        fi
+        if [[ "$primary_now" == "$privileged_group" ]]; then
+            echo "WARNING: normal user $user still uses privileged primary group $privileged_group"
+        fi
+    done
+done
+
+audit_shadow_hashes
 
 echo
 echo "Password-aging status:"
