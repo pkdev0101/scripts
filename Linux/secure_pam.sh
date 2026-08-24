@@ -9,8 +9,8 @@ set -euo pipefail
 #   - installs/reinstalls libpam-pwquality
 #   - removes "nullok"/"nullok_secure" from common-auth/common-password
 #   - hardens password quality
-#   - enables password history (remember=5)
-#   - configures pam_faillock with deny=5 and a 15-minute unlock
+#   - enables pam_pwhistory password reuse protection (remember=5)
+#   - configures pam_faillock with deny=5 and a 30-minute unlock
 #   - enforces: auth required pam_faildelay.so delay=4000000
 #   - fixes common PAM/config file ownership and permissions
 #   - verifies required PAM modules exist
@@ -134,6 +134,7 @@ REQUIRED_MODULES=(
     pam_deny.so
     pam_permit.so
     pam_pwquality.so
+    pam_pwhistory.so
     pam_faildelay.so
     pam_faillock.so
 )
@@ -241,14 +242,14 @@ echo "[*] Configuring account lockout policy..."
 touch "$FAILLOCK"
 
 set_kv "$FAILLOCK" "deny" "5"
-set_kv "$FAILLOCK" "unlock_time" "900"
+set_kv "$FAILLOCK" "unlock_time" "1800"
 set_kv "$FAILLOCK" "fail_interval" "900"
 set_kv "$FAILLOCK" "silent" "1"
 
 chown root:root "$FAILLOCK"
 chmod 644 "$FAILLOCK"
 
-echo "[+] pam_faillock policy: deny=5, fail_interval=900, unlock_time=900."
+echo "[+] pam_faillock policy: deny=5, fail_interval=900, unlock_time=1800."
 
 # ----------------------------------------------------------------------
 # EDIT common-password IN PLACE
@@ -279,13 +280,18 @@ lines = cleaned
 
 pwquality_line = (
     "password requisite pam_pwquality.so retry=3 minlen=14 difok=4 "
-    "dcredit=-1 ucredit=-1 lcredit=-1 ocredit=-1 maxrepeat=2 "
+    "dcredit=-1 ucredit=-1 lcredit=-1 ocredit=-1 maxrepeat=3 "
     "maxsequence=3 maxclassrepeat=4 reject_username gecoscheck=1 enforce_for_root\n"
+)
+
+# Explicit password-history module required by the checklist/scoring.
+pwhistory_line = (
+    "password required pam_pwhistory.so remember=5 use_authtok\n"
 )
 
 unix_line = (
     "password [success=1 default=ignore] pam_unix.so "
-    "obscure use_authtok try_first_pass yescrypt remember=5\n"
+    "obscure use_authtok try_first_pass yescrypt\n"
 )
 
 deny_line = "password requisite pam_deny.so\n"
@@ -303,6 +309,7 @@ def replace_first(module, newline):
     return False
 
 found_pwq = replace_first("pam_pwquality.so", pwquality_line)
+found_pwhistory = replace_first("pam_pwhistory.so", pwhistory_line)
 found_unix = replace_first("pam_unix.so", unix_line)
 found_deny = replace_first("pam_deny.so", deny_line)
 found_permit = replace_first("pam_permit.so", permit_line)
@@ -310,6 +317,7 @@ found_permit = replace_first("pam_permit.so", permit_line)
 # Remove duplicate active entries for the modules we manage.
 managed = {
     "pam_pwquality.so": pwquality_line,
+    "pam_pwhistory.so": pwhistory_line,
     "pam_unix.so": unix_line,
     "pam_deny.so": deny_line,
     "pam_permit.so": permit_line,
@@ -342,7 +350,13 @@ if missing:
     if lines and not lines[-1].endswith("\n"):
         lines[-1] += "\n"
     lines.append("\n# PAM hardening managed entries\n")
-    for mod in ("pam_pwquality.so", "pam_unix.so", "pam_deny.so", "pam_permit.so"):
+    for mod in (
+        "pam_pwquality.so",
+        "pam_pwhistory.so",
+        "pam_unix.so",
+        "pam_deny.so",
+        "pam_permit.so",
+    ):
         if mod not in seen:
             lines.append(managed[mod])
 
@@ -418,9 +432,9 @@ if insert_at is None:
 stack = [
     "# PAM hardening managed auth stack\n",
     "auth required pam_faildelay.so delay=4000000\n",
-    "auth required pam_faillock.so preauth silent\n",
+    "auth required pam_faillock.so preauth silent deny=5 unlock_time=1800\n",
     "auth [success=1 default=bad] pam_unix.so\n",
-    "auth [default=die] pam_faillock.so authfail\n",
+    "auth [default=die] pam_faillock.so authfail deny=5 unlock_time=1800\n",
     "auth sufficient pam_faillock.so authsucc\n",
     "auth requisite pam_deny.so\n",
     "auth required pam_permit.so\n",
@@ -499,6 +513,37 @@ if ! grep -qE '^[[:space:]]*auth[[:space:]]+required[[:space:]]+pam_faildelay\.s
     restore_backup
 fi
 
+# Verify password-complexity rule exists before pam_unix.
+PWQ_LINE="$(grep -nE '^[[:space:]]*password[[:space:]]+requisite[[:space:]]+pam_pwquality\.so.*minlen=(1[2-9]|[2-9][0-9]+).*ucredit=-1.*lcredit=-1.*dcredit=-1.*ocredit=-1' "$COMMON_PASSWORD" | head -n1 | cut -d: -f1 || true)"
+UNIX_LINE="$(grep -nE '^[[:space:]]*password[[:space:]].*pam_unix\.so' "$COMMON_PASSWORD" | head -n1 | cut -d: -f1 || true)"
+
+if [[ -z "$PWQ_LINE" || -z "$UNIX_LINE" || "$PWQ_LINE" -ge "$UNIX_LINE" ]]; then
+    echo "[!] pam_pwquality complexity rule is missing or is not before pam_unix."
+    restore_backup
+fi
+
+# Verify password history is implemented using pam_pwhistory.
+if ! grep -qE '^[[:space:]]*password[[:space:]]+required[[:space:]]+pam_pwhistory\.so.*remember=5.*use_authtok' "$COMMON_PASSWORD"; then
+    echo "[!] Required pam_pwhistory remember=5 use_authtok rule is missing."
+    restore_backup
+fi
+
+# Verify screenshot-style faillock rules.
+if ! grep -qE '^[[:space:]]*auth[[:space:]]+required[[:space:]]+pam_faillock\.so[[:space:]]+preauth.*deny=5.*unlock_time=1800' "$COMMON_AUTH"; then
+    echo "[!] pam_faillock preauth deny=5 unlock_time=1800 rule is missing."
+    restore_backup
+fi
+
+if ! grep -qE '^[[:space:]]*auth[[:space:]]+\[default=die\][[:space:]]+pam_faillock\.so[[:space:]]+authfail.*deny=5.*unlock_time=1800' "$COMMON_AUTH"; then
+    echo "[!] pam_faillock authfail deny=5 unlock_time=1800 rule is missing."
+    restore_backup
+fi
+
+if ! grep -qE '^[[:space:]]*auth[[:space:]]+sufficient[[:space:]]+pam_faillock\.so[[:space:]]+authsucc' "$COMMON_AUTH"; then
+    echo "[!] pam_faillock authsucc rule is missing."
+    restore_backup
+fi
+
 # Verify every active pam_*.so token referenced by our common stacks exists.
 MODULE_FAILURE=0
 while read -r mod; do
@@ -554,6 +599,18 @@ echo
 echo "---- faillock.conf ---------------------------------------"
 grep -nE '^[[:space:]]*(deny|unlock_time|fail_interval|silent)[[:space:]]*=' \
     "$FAILLOCK" || true
+
+echo
+echo "---- Password security requirement verification ----------"
+
+echo "Password complexity:"
+grep -nE '^[[:space:]]*password[[:space:]]+requisite[[:space:]]+pam_pwquality\.so' "$COMMON_PASSWORD" || true
+
+echo "Password history:"
+grep -nE '^[[:space:]]*password[[:space:]]+required[[:space:]]+pam_pwhistory\.so' "$COMMON_PASSWORD" || true
+
+echo "Account lockout:"
+grep -nE '^[[:space:]]*auth[[:space:]].*pam_faillock\.so' "$COMMON_AUTH" || true
 
 echo
 echo "---- PAM file permissions -------------------------------"
