@@ -112,6 +112,9 @@ Set-MpPreference -SignatureUpdateCatchupInterval 1
 Set-MpPreference -SignatureUpdateInterval 7
 Set-MpPreference -SubmitSamplesConsent 0
 Set-MpPreference -UILockdown $false
+Set-MpPreference -HighThreatDefaultAction 5
+Set-MpPreference -DisableScanningArchiveFiles $false
+setx /M MP_FORCE_USE_SANDBOX 1
 
 
 #Defender Reg Keys
