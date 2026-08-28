@@ -1,0 +1,722 @@
+#Requires -RunAsAdministrator
+
+<#
+=============================================================
+ IIS HTTP HARDENING
+ Compatible with IIS 7 / 7.5 / 8 / 8.5 / 10
+=============================================================
+
+- Detects IIS version
+- Creates IIS backup
+- Hardens HTTP/HTTPS websites
+- Does NOT configure IIS FTP
+- Skips settings unsupported by the installed IIS version
+- Does not blindly delete application-specific modules
+#>
+
+$ErrorActionPreference = "Continue"
+
+# ============================================================
+# OPTIONS
+# ============================================================
+
+$EnableAnonymousAuthentication = $true
+$EnableWindowsAuthentication   = $false
+
+# Only relevant if Windows Authentication is enabled
+$RequireExtendedProtection = $true
+
+# Require SSL only for sites that already have HTTPS bindings
+$RequireSSLWhenHTTPSExists = $true
+
+# Safer left FALSE unless README explicitly requires it
+$RemoveUnexpectedModules = $false
+
+# Safer left FALSE unless README explicitly requires it
+$ClearFileExtensionRules = $false
+
+
+# ============================================================
+# OUTPUT
+# ============================================================
+
+function Section {
+    param([string]$Text)
+
+    Write-Host "`n==================================================" -ForegroundColor Cyan
+    Write-Host $Text -ForegroundColor Cyan
+    Write-Host "==================================================" -ForegroundColor Cyan
+}
+
+function OK {
+    param([string]$Text)
+    Write-Host "[OK] $Text" -ForegroundColor Green
+}
+
+function WARN {
+    param([string]$Text)
+    Write-Host "[WARN] $Text" -ForegroundColor Yellow
+}
+
+function SKIP {
+    param([string]$Text)
+    Write-Host "[SKIP] $Text" -ForegroundColor DarkYellow
+}
+
+
+# ============================================================
+# DETECT IIS
+# ============================================================
+
+Section "Detecting IIS"
+
+$IISReg = "HKLM:\SOFTWARE\Microsoft\InetStp"
+
+if (-not (Test-Path $IISReg)) {
+    Write-Host "IIS is not installed." -ForegroundColor Red
+    exit 1
+}
+
+$IIS = Get-ItemProperty $IISReg
+
+$Version = "$($IIS.MajorVersion).$($IIS.MinorVersion)"
+
+OK "IIS version: $Version"
+
+if ([int]$IIS.MajorVersion -lt 7) {
+    Write-Host "IIS versions below IIS 7 are not supported." -ForegroundColor Red
+    exit 1
+}
+
+
+# ============================================================
+# LOAD IIS MODULE
+# ============================================================
+
+Section "Loading IIS PowerShell"
+
+try {
+    Import-Module WebAdministration -ErrorAction Stop
+    OK "WebAdministration loaded"
+}
+catch {
+    Write-Host "WebAdministration unavailable." -ForegroundColor Red
+    exit 1
+}
+
+$appcmd = "$env:SystemRoot\System32\inetsrv\appcmd.exe"
+
+
+# ============================================================
+# HELPER FUNCTIONS
+# ============================================================
+
+function Test-IISSection {
+    param(
+        [string]$Filter,
+        [string]$PSPath = "MACHINE/WEBROOT/APPHOST"
+    )
+
+    try {
+        Get-WebConfiguration `
+            -PSPath $PSPath `
+            -Filter $Filter `
+            -ErrorAction Stop | Out-Null
+
+        return $true
+    }
+    catch {
+        return $false
+    }
+}
+
+
+function Set-IISSafe {
+    param(
+        [string]$Filter,
+        [string]$Name,
+        $Value,
+        [string]$Location,
+        [string]$PSPath = "MACHINE/WEBROOT/APPHOST"
+    )
+
+    if (-not (Test-IISSection -Filter $Filter -PSPath $PSPath)) {
+        SKIP "$Filter unavailable"
+        return
+    }
+
+    try {
+        if ($Location) {
+            Set-WebConfigurationProperty `
+                -PSPath $PSPath `
+                -Location $Location `
+                -Filter $Filter `
+                -Name $Name `
+                -Value $Value `
+                -ErrorAction Stop
+        }
+        else {
+            Set-WebConfigurationProperty `
+                -PSPath $PSPath `
+                -Filter $Filter `
+                -Name $Name `
+                -Value $Value `
+                -ErrorAction Stop
+        }
+
+        OK "$Filter -> $Name = $Value"
+    }
+    catch {
+        SKIP "$Filter/$Name -> $($_.Exception.Message)"
+    }
+}
+
+
+# ============================================================
+# BACKUP
+# ============================================================
+
+Section "Creating IIS Backup"
+
+$Backup = "PreHTTPHardening_$(Get-Date -Format yyyyMMdd_HHmmss)"
+
+try {
+    & $appcmd add backup $Backup | Out-Host
+    OK "Backup created: $Backup"
+}
+catch {
+    WARN "Could not create IIS backup"
+}
+
+
+# ============================================================
+# SITES
+# ============================================================
+
+Section "Detecting HTTP Sites"
+
+$Sites = @(Get-Website -ErrorAction SilentlyContinue)
+
+$Sites |
+    Select-Object Name, State, PhysicalPath, Bindings |
+    Format-Table -AutoSize
+
+
+# ============================================================
+# DIRECTORY BROWSING
+# ============================================================
+
+Section "Directory Browsing"
+
+Set-IISSafe `
+    -Filter "system.webServer/directoryBrowse" `
+    -Name "enabled" `
+    -Value $false
+
+foreach ($Site in $Sites) {
+    Set-IISSafe `
+        -Filter "system.webServer/directoryBrowse" `
+        -Name "enabled" `
+        -Value $false `
+        -Location $Site.Name
+}
+
+
+# ============================================================
+# ERROR PAGES
+# ============================================================
+
+Section "Error Pages"
+
+Set-IISSafe `
+    -Filter "system.webServer/httpErrors" `
+    -Name "errorMode" `
+    -Value "DetailedLocalOnly"
+
+Set-IISSafe `
+    -Filter "system.webServer/httpErrors" `
+    -Name "existingResponse" `
+    -Value "Replace"
+
+
+# ============================================================
+# ASP.NET SETTINGS
+# ============================================================
+
+Section "ASP.NET Security"
+
+Set-IISSafe `
+    -PSPath "MACHINE/WEBROOT" `
+    -Filter "system.web/compilation" `
+    -Name "debug" `
+    -Value $false
+
+Set-IISSafe `
+    -PSPath "MACHINE/WEBROOT" `
+    -Filter "system.web/trace" `
+    -Name "enabled" `
+    -Value $false
+
+Set-IISSafe `
+    -PSPath "MACHINE/WEBROOT" `
+    -Filter "system.web/customErrors" `
+    -Name "mode" `
+    -Value "RemoteOnly"
+
+Set-IISSafe `
+    -PSPath "MACHINE/WEBROOT" `
+    -Filter "system.web/sessionState" `
+    -Name "timeout" `
+    -Value "00:05:00"
+
+Set-IISSafe `
+    -PSPath "MACHINE/WEBROOT" `
+    -Filter "system.web/authentication/forms" `
+    -Name "cookieless" `
+    -Value "UseCookies"
+
+Set-IISSafe `
+    -PSPath "MACHINE/WEBROOT" `
+    -Filter "system.web/authentication/forms" `
+    -Name "protection" `
+    -Value "All"
+
+Set-IISSafe `
+    -PSPath "MACHINE/WEBROOT" `
+    -Filter "system.web/authentication/forms" `
+    -Name "requireSSL" `
+    -Value $true
+
+# Stronger than SHA1
+Set-IISSafe `
+    -PSPath "MACHINE/WEBROOT" `
+    -Filter "system.web/authentication/forms/credentials" `
+    -Name "passwordFormat" `
+    -Value "SHA512"
+
+Set-IISSafe `
+    -PSPath "MACHINE/WEBROOT" `
+    -Filter "system.web/httpCookies" `
+    -Name "httpOnlyCookies" `
+    -Value $true
+
+Set-IISSafe `
+    -PSPath "MACHINE/WEBROOT" `
+    -Filter "system.web/deployment" `
+    -Name "retail" `
+    -Value $true
+
+
+# ============================================================
+# APPLICATION POOLS
+# ============================================================
+
+Section "Application Pools"
+
+foreach ($Pool in Get-ChildItem IIS:\AppPools -ErrorAction SilentlyContinue) {
+
+    try {
+        Set-ItemProperty `
+            "IIS:\AppPools\$($Pool.Name)" `
+            -Name processModel.identityType `
+            -Value ApplicationPoolIdentity `
+            -ErrorAction Stop
+
+        OK "$($Pool.Name): ApplicationPoolIdentity"
+    }
+    catch {
+        WARN "Could not change identity for $($Pool.Name)"
+    }
+
+    try {
+        Set-ItemProperty `
+            "IIS:\AppPools\$($Pool.Name)" `
+            -Name failure.rapidFailProtection `
+            -Value $true `
+            -ErrorAction Stop
+
+        OK "$($Pool.Name): Rapid-Fail Protection enabled"
+    }
+    catch {
+        SKIP "$($Pool.Name): Rapid-Fail setting unavailable"
+    }
+}
+
+
+# ============================================================
+# WEBDAV
+# ============================================================
+
+Section "Removing WebDAV"
+
+try {
+    & $appcmd set config `
+        /section:system.webServer/modules `
+        /-"[name='WebDAVModule']" `
+        /commit:apphost `
+        2>$null | Out-Null
+
+    OK "WebDAVModule removed if present"
+}
+catch {}
+
+try {
+    & $appcmd set config `
+        /section:system.webServer/handlers `
+        /-"[name='WebDAV']" `
+        /commit:apphost `
+        2>$null | Out-Null
+
+    OK "WebDAV handler removed if present"
+}
+catch {}
+
+if (Get-Command Get-WindowsFeature -ErrorAction SilentlyContinue) {
+
+    try {
+        $Feature = Get-WindowsFeature Web-DAV-Publishing
+
+        if ($Feature.Installed) {
+            Uninstall-WindowsFeature Web-DAV-Publishing | Out-Null
+            OK "WebDAV Publishing feature removed"
+        }
+    }
+    catch {}
+}
+
+
+# ============================================================
+# LOGGING
+# ============================================================
+
+Section "HTTP Logging"
+
+Set-IISSafe `
+    -Filter "system.applicationHost/sites/siteDefaults/logFile" `
+    -Name "enabled" `
+    -Value $true
+
+Set-IISSafe `
+    -Filter "system.applicationHost/sites/siteDefaults/logFile" `
+    -Name "logFormat" `
+    -Value "W3C"
+
+Set-IISSafe `
+    -Filter "system.webServer/httpLogging" `
+    -Name "dontLog" `
+    -Value $false
+
+Set-IISSafe `
+    -Filter "system.webServer/httpLogging" `
+    -Name "selectiveLogging" `
+    -Value "LogAll"
+
+
+# ============================================================
+# AUTHENTICATION
+# ============================================================
+
+Section "HTTP Authentication"
+
+foreach ($Site in $Sites) {
+
+    Set-IISSafe `
+        -Filter "system.webServer/security/authentication/anonymousAuthentication" `
+        -Name "enabled" `
+        -Value $EnableAnonymousAuthentication `
+        -Location $Site.Name
+
+    Set-IISSafe `
+        -Filter "system.webServer/security/authentication/windowsAuthentication" `
+        -Name "enabled" `
+        -Value $EnableWindowsAuthentication `
+        -Location $Site.Name
+
+
+    if ($EnableWindowsAuthentication -and $RequireExtendedProtection) {
+
+        try {
+            Set-WebConfigurationProperty `
+                -PSPath "MACHINE/WEBROOT/APPHOST" `
+                -Location $Site.Name `
+                -Filter "system.webServer/security/authentication/windowsAuthentication" `
+                -Name "extendedProtection.tokenChecking" `
+                -Value "Require" `
+                -ErrorAction Stop
+
+            OK "$($Site.Name): Extended Protection required"
+        }
+        catch {
+            SKIP "$($Site.Name): Extended Protection unavailable"
+        }
+    }
+}
+
+
+# ============================================================
+# REQUEST FILTERING
+# ============================================================
+
+Section "Request Filtering"
+
+Set-IISSafe `
+    -Filter "system.webServer/security/requestFiltering" `
+    -Name "allowDoubleEscaping" `
+    -Value $false
+
+Set-IISSafe `
+    -Filter "system.webServer/security/requestFiltering" `
+    -Name "allowHighBitCharacters" `
+    -Value $false
+
+Set-IISSafe `
+    -Filter "system.webServer/security/requestFiltering/requestLimits" `
+    -Name "maxAllowedContentLength" `
+    -Value 30000000
+
+Set-IISSafe `
+    -Filter "system.webServer/security/requestFiltering/requestLimits" `
+    -Name "maxUrl" `
+    -Value 4096
+
+Set-IISSafe `
+    -Filter "system.webServer/security/requestFiltering/requestLimits" `
+    -Name "maxQueryString" `
+    -Value 2048
+
+Set-IISSafe `
+    -Filter "system.webServer/security/requestFiltering" `
+    -Name "removeServerHeader" `
+    -Value $true
+
+
+# ============================================================
+# TRACE
+# ============================================================
+
+Section "Disable TRACE"
+
+try {
+    & $appcmd set config `
+        /section:system.webServer/security/requestFiltering `
+        /-"verbs.[verb='TRACE']" `
+        /commit:apphost `
+        2>$null | Out-Null
+
+    & $appcmd set config `
+        /section:system.webServer/security/requestFiltering `
+        /+"verbs.[verb='TRACE',allowed='False']" `
+        /commit:apphost `
+        2>$null | Out-Null
+
+    OK "TRACE blocked"
+}
+catch {
+    WARN "Could not configure TRACE"
+}
+
+
+# ============================================================
+# CGI / ISAPI / HANDLERS
+# ============================================================
+
+Section "Handlers / CGI / ISAPI"
+
+Set-IISSafe `
+    -Filter "system.webServer/handlers" `
+    -Name "accessPolicy" `
+    -Value "Read,Script"
+
+Set-IISSafe `
+    -Filter "system.webServer/security/isapiCgiRestriction" `
+    -Name "notListedIsapisAllowed" `
+    -Value $false
+
+Set-IISSafe `
+    -Filter "system.webServer/security/isapiCgiRestriction" `
+    -Name "notListedCgisAllowed" `
+    -Value $false
+
+
+# ============================================================
+# HEADERS
+# ============================================================
+
+Section "Security Headers"
+
+function Set-Header {
+    param(
+        [string]$Name,
+        [string]$Value
+    )
+
+    try {
+        Remove-WebConfigurationProperty `
+            -PSPath "MACHINE/WEBROOT/APPHOST" `
+            -Filter "system.webServer/httpProtocol/customHeaders" `
+            -Name "." `
+            -AtElement @{name=$Name} `
+            -ErrorAction SilentlyContinue
+    }
+    catch {}
+
+    try {
+        Add-WebConfigurationProperty `
+            -PSPath "MACHINE/WEBROOT/APPHOST" `
+            -Filter "system.webServer/httpProtocol/customHeaders" `
+            -Name "." `
+            -Value @{name=$Name;value=$Value} `
+            -ErrorAction Stop
+
+        OK "$Name"
+    }
+    catch {
+        WARN "Could not set $Name"
+    }
+}
+
+
+try {
+    Remove-WebConfigurationProperty `
+        -PSPath "MACHINE/WEBROOT/APPHOST" `
+        -Filter "system.webServer/httpProtocol/customHeaders" `
+        -Name "." `
+        -AtElement @{name="X-Powered-By"} `
+        -ErrorAction SilentlyContinue
+}
+catch {}
+
+Set-Header "X-Content-Type-Options" "nosniff"
+Set-Header "X-Frame-Options" "DENY"
+Set-Header "X-XSS-Protection" "1; mode=block"
+Set-Header "Referrer-Policy" "no-referrer"
+
+
+# ============================================================
+# SSL
+# ============================================================
+
+Section "HTTPS / SSL"
+
+foreach ($Site in $Sites) {
+
+    $HasHTTPS = @(
+        $Site.Bindings.Collection |
+        Where-Object { $_.protocol -eq "https" }
+    ).Count -gt 0
+
+    if ($HasHTTPS -and $RequireSSLWhenHTTPSExists) {
+
+        Set-IISSafe `
+            -Filter "system.webServer/security/access" `
+            -Name "sslFlags" `
+            -Value "Ssl" `
+            -Location $Site.Name
+
+        OK "$($Site.Name): SSL required"
+    }
+    else {
+        SKIP "$($Site.Name): no HTTPS binding"
+    }
+}
+
+
+# ============================================================
+# MODULE AUDIT
+# ============================================================
+
+Section "Module Audit"
+
+$AllowedModules = @(
+    "AnonymousAuthenticationModule",
+    "CustomErrorModule",
+    "DefaultDocumentModule",
+    "DirectoryListingModule",
+    "FileCacheModule",
+    "HttpLoggingModule",
+    "HttpCacheModule",
+    "ProtocolSupportModule",
+    "RequestFilteringModule",
+    "StaticFileModule",
+    "StaticCompressionModule",
+    "TokenCacheModule",
+    "UriCacheModule"
+)
+
+try {
+
+    $Modules = Get-WebConfiguration `
+        -PSPath "MACHINE/WEBROOT/APPHOST" `
+        -Filter "system.webServer/globalModules/add"
+
+    foreach ($Module in $Modules) {
+
+        $Name = [string]$Module.name
+
+        if ($Name -and $AllowedModules -notcontains $Name) {
+
+            WARN "Additional module: $Name"
+
+            if ($RemoveUnexpectedModules) {
+
+                try {
+                    & $appcmd set config `
+                        /section:system.webServer/modules `
+                        /-"[name='$Name']" `
+                        /commit:apphost `
+                        2>$null | Out-Null
+
+                    OK "Removed $Name"
+                }
+                catch {
+                    WARN "Could not remove $Name"
+                }
+            }
+        }
+    }
+}
+catch {}
+
+
+# ============================================================
+# C:\inetpub PERMISSIONS
+# ============================================================
+
+Section "Web Root Permissions"
+
+foreach ($Path in @("C:\inetpub","C:\inetpub\wwwroot")) {
+
+    if (Test-Path $Path) {
+
+        icacls "$Path" /remove:g Everyone 2>$null | Out-Null
+        icacls "$Path" /inheritance:e 2>$null | Out-Null
+
+        OK "Removed explicit Everyone grants from $Path"
+
+        Write-Host ""
+        icacls "$Path"
+    }
+}
+
+
+# ============================================================
+# POST BACKUP
+# ============================================================
+
+Section "Post-Hardening Backup"
+
+$PostBackup = "PostHTTPHardening_$(Get-Date -Format yyyyMMdd_HHmmss)"
+
+try {
+    & $appcmd add backup $PostBackup | Out-Host
+    OK "Created $PostBackup"
+}
+catch {}
+
+
+# ============================================================
+# DONE
+# ============================================================
+
+Write-Host "`nHTTP IIS HARDENING COMPLETE" -ForegroundColor Green
+Write-Host "Test all HTTP/HTTPS sites before continuing." -ForegroundColor Yellow
