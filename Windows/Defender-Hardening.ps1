@@ -112,12 +112,13 @@ Set-MpPreference -SignatureUpdateCatchupInterval 1
 Set-MpPreference -SignatureUpdateInterval 7
 Set-MpPreference -SubmitSamplesConsent 0
 Set-MpPreference -UILockdown $false
-Set-MpPreference -HighThreatDefaultAction 5
+Set-MpPreference -HighThreatDefaultAction 2
 Set-MpPreference -DisableScanningArchiveFiles $false
 setx /M MP_FORCE_USE_SANDBOX 1
 Set-MpPreference -ScanNetworkFiles $true
 Set-MpPreference -DisableBehaviorMonitoring $false
-
+Set-MpPreference -CheckForSignaturesBeforeRunningScan $true
+Set-MpPreference -AttackSurfaceReductionRules_Ids D4F940AB-401B-4EFC-AADC-AD5F3C50688A -AttackSurfaceReductionRules_Actions Enabled
 
 #Defender Reg Keys
 # Enable Windows Defender SmartScreen for Microsoft Edge
