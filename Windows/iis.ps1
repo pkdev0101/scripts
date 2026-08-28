@@ -1,455 +1,272 @@
-# iis_safe_baseline.ps1
-# General IIS hardening baseline
-# Run PowerShell as Administrator
+#From CIS IIS 10 Benchmarks v1.2.1 and STIGS Microsoft IIS 10 Server and STIGS Microsoft IIS 10 Site
+#Not All Settings Guranteed to Work
 
-# This script avoids app-specific authentication/authorization changes.
-# It focuses on common IIS security scoring items and safe defaults.
+#Create Pre Script Backup
+C:\Windows\System32\inetsrv\appcmd.exe add backup PreScript
 
-#Requires -RunAsAdministrator
+#Ask for Info necessary
+Write-Host -ForegroundColor Cyan "IIS Info"
+$website = Read-Host -Prompt "Enter Web Server Site Name: "
+$ftpsite = Read-Host -Prompt "Enter FTP Server Site Name"
+$appPool = Read-Host -Prompt "Enter App Pool Name: "
 
-Import-Module WebAdministration -ErrorAction Stop
+##WEB CONFIG
+#1.2 (L1) Ensure 'Host headers' are on all sites (Automated)
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -filter "system.applicationHost/sites/site[@name='$website']/bindings/binding[@protocol='http' and @bindingInformation='*:80:']" -name 'bindingInformation' -value '*:80:localhost'
+#1.3 (L1) Ensure 'Directory browsing' is set to Disabled (Automated)
+Set-WebConfigurationProperty -Filter system.webserver/directorybrowse -PSPath iis:\ -Name Enabled -Value False
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST'  -filter "system.webServer/directoryBrowse" -name "enabled" -value "False"
+Set-WebConfigurationProperty -pspath "MACHINE/WEBROOT/APPHOST/$website"  -filter "system.webServer/directoryBrowsing" -name "enabled" -value "False"
+#1.4 (L1) Ensure 'application pool identity' is configured for all application pools (Automated)
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -filter "system.applicationHost/applicationPools/add[@name='$website']/processModel" -name 'identityType' -value 'ApplicationPoolIdentity'
+#1.6 (L1) Ensure 'application pool identity' is configured for anonymous user identity (Automated)
+Set-ItemProperty -Path IIS:\AppPools\$appPool -Name passAnonymousToken -Value True
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST'  -filter "system.applicationHost/applicationPools/applicationPoolDefaults" -name "passAnonymousToken" -value "True"
+#2.1 (L1) Ensure 'global authorization rule' is set to restrict access (Manual)
+Remove-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -filter "system.webServer/security/authorization" -name "." -AtElement @{users='*';roles='';verbs=''}
+Add-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -filter "system.webServer/security/authorization" -name "." -value @{accessType='Allow';roles='Administrators'}
+Remove-WebConfigurationProperty  -pspath 'MACHINE/WEBROOT/APPHOST/Inventory Management'  -filter "system.webServer/security/authorization" -name "."
+Add-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST/Inventory Management'  -filter "system.webServer/security/authorization" -name "." -value @{accessType='Allow';roles='Administrators'}
+#Skip 2.2 because set later according to README
+#2.3 (L1) Ensure 'forms authentication' require SSL (Automated)
+Set-WebConfigurationProperty -pspath "MACHINE/WEBROOT/APPHOST/$website" -filter 'system.web/authentication/forms' -name 'requireSSL' -value 'True'
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT'  -filter "system.web/authentication/forms" -name "requireSSL" -value "True"
+#2.4 (L2) Ensure 'forms authentication' is set to use cookies (Automated)
+Set-WebConfigurationProperty -pspath "MACHINE/WEBROOT/APPHOST/$website" -filter 'system.web/authentication/forms' -name 'cookieless' -value 'UseCookies'
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT'  -filter "system.web/authentication/forms" -name "cookieless" -value "UseCookies"
+#2.5 (L1) Ensure 'cookie protection mode' is configured for forms authentication (Automated)
+Set-WebConfigurationProperty -pspath "MACHINE/WEBROOT/APPHOST/$website" -filter 'system.web/authentication/forms' -name 'protection' -value 'All'
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT'  -filter "system.web/authentication/forms" -name "protection" -value "All"
+#2.6 (L1) Ensure transport layer security for 'basic authentication' is configured (Automated)
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -location "$website" -filter 'system.webServer/security/access' -name 'sslFlags' -value 'Ssl'
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST'  -filter "system.webServer/security/access" -name "sslFlags" -value "Ssl"
+#2.7 (L1) Ensure 'passwordFormat' is not set to clear (Automated)
+Set-WebConfigurationProperty -pspath "MACHINE/WEBROOT/APPHOST/$website" -filter 'system.web/authentication/forms/credentials' -name 'passwordFormat' -value 'SHA512'
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT'  -filter "system.web/authentication/forms/credentials" -name "passwordFormat" -value "SHA512"
+#2.8 (L2) Ensure 'credentials' are not stored in configuration files (Automated)
+Remove-WebConfigurationProperty -pspath "MACHINE/WEBROOT/APPHOST/$website" -filter 'system.web/authentication/forms/credentials' -name '.'
+Remove-WebConfigurationProperty  -pspath 'MACHINE/WEBROOT'  -filter "system.web/authentication/forms/credentials" -name "."
+#3.2 (L2) Ensure 'debug' is turned off (Automated)
+Set-WebConfigurationProperty -pspath "MACHINE/WEBROOT/APPHOST/$website" -filter "system.web/compilation" -name "debug" -value "False"
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT'  -filter "system.web/compilation" -name "debug" -value "False"
+#3.3 (L2) Ensure custom error messages are not off (Automated) - if no points switch to detailed errors locally
+Set-WebConfigurationProperty -pspath "MACHINE/WEBROOT/APPHOST/$website" -filter "system.web/customErrors" -name "mode" -value "On"
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT'  -filter "system.web/customErrors" -name "mode" -value "On"
+#3.4 (L1) Ensure IIS HTTP detailed errors are hidden from displaying remotely (Automated)
+Set-WebConfigurationProperty -pspath "MACHINE/WEBROOT/APPHOST/$website" -filter "system.webServer/httpErrors" -name "errorMode" -value "Custom"
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST'  -filter "system.webServer/httpErrors" -name "errorMode" -value "Custom"
+#3.5 (L2) Ensure ASP.NET stack tracing is not enabled (Automated)
+Set-WebConfigurationProperty -pspath "MACHINE/WEBROOT/APPHOST/$website" -filter "system.web/trace" -name "enabled" -value "False"
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT'  -filter "system.web/trace" -name "enabled" -value "False"
+#3.6 (L2) Ensure 'httpcookie' mode is configured for session state (Automated)
+Set-WebConfigurationProperty -pspath "MACHINE/WEBROOT/APPHOST/$website" -filter "system.web/sessionState" -name "mode" -value "StateServer"
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT'  -filter "system.web/sessionState" -name "mode" -value "StateServer"
+#3.9 (L1) Ensure 'MachineKey validation method - .Net 4.5' is configured (Automated)
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT' -filter "system.web/machineKey" -name "validation" -value "HMACSHA512"
+Set-WebConfigurationProperty -pspath "MACHINE/WEBROOT/APPHOST/$website"  -filter "system.web/machineKey" -name "validation" -value "HMACSHA512"
+#3.10 (L1) Ensure global .NET trust level is configured (Automated)
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT' -filter "system.web/trust" -name "level" -value "Minimal"
+Set-WebConfigurationProperty -pspath "MACHINE/WEBROOT/APPHOST/$website"  -filter "system.web/trust" -name "level" -value "Minimal"
+#3.11 (L2) Ensure X-Powered-By Header is removed (Manual)
+Remove-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -filter "system.webserver/httpProtocol/customHeaders" -name "." -AtElement @{name='X-Powered-By'}
+Remove-WebConfigurationProperty -pspath "MACHINE/WEBROOT/APPHOST/$website" -filter "system.webserver/httpProtocol/customHeaders" -name "." -AtElement @{name='X-Powered-By'}
+#3.12 (L2) Ensure Server Header is removed (Manual)
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -filter "system.webServer/security/requestFiltering" -name "removeServerHeader" -value "True"
+Set-WebConfigurationProperty -pspath "MACHINE/WEBROOT/APPHOST/$website"  -filter "system.webServer/security/requestFiltering" -name "removeServerHeader" -value "True"
+#4.1 (L2) Ensure 'maxAllowedContentLength' is configured (Manual)
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -filter "system.webServer/security/requestFiltering/requestLimits" -name "maxAllowedContentLength" -value 30000000
+Set-WebConfigurationProperty -pspath "MACHINE/WEBROOT/APPHOST/$website"  -filter "system.webServer/security/requestFiltering/requestLimits" -name "maxAllowedContentLength" -value 30000000
+#4.2 (L2) Ensure 'maxURL request filter' is configured (Automated)
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -filter "system.webServer/security/requestFiltering/requestLimits" -name "maxUrl" -value 4096
+Set-WebConfigurationProperty -pspath "MACHINE/WEBROOT/APPHOST/$website" -filter "system.webServer/security/requestFiltering/requestLimits" -name "maxUrl" -value 4096
+#4.3 (L2) Ensure 'MaxQueryString request filter' is configured (Automated)
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -filter "system.webServer/security/requestFiltering/requestLimits" -name "maxQueryString" -value 2048
+Set-WebConfigurationProperty -pspath "MACHINE/WEBROOT/APPHOST/$website"  -filter "system.webServer/security/requestFiltering/requestLimits" -name "maxQueryString" -value 2048
+#4.4 (L2) Ensure non-ASCII characters in URLs are not allowed (Automated)
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -filter "system.webServer/security/requestFiltering" -name "allowHighBitCharacters" -value "False"
+Set-WebConfigurationProperty -pspath "MACHINE/WEBROOT/APPHOST/$website" -filter "system.webServer/security/requestFiltering" -name "allowHighBitCharacters" -value "False"
+#4.5 (L1) Ensure Double-Encoded requests will be rejected (Automated)
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -filter "system.webServer/security/requestFiltering" -name "allowDoubleEscaping" -value "True"
+Set-WebConfigurationProperty -pspath "MACHINE/WEBROOT/APPHOST/$website" -filter "system.webServer/security/requestFiltering" -name "allowDoubleEscaping" -value "True"
+##LEAVE OFF HERE - PICKUP LATER
+#4.6 (L1) Ensure 'HTTP Trace Method' is disabled (Manual)
+Add-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -filter "system.webServer/security/requestFiltering/verbs" -name "." -value @{verb='TRACE';allowed='False'}
+Set-WebConfigurationProperty -pspath "MACHINE/WEBROOT/APPHOST/$website"  -filter "system.webServer/security/requestFiltering/verbs/add[@verb='TRACE']" -name "allowed" -value "False"
+#4.7 (L1) Ensure Unlisted File Extensions are not allowed (Automated)
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -filter "system.webServer/security/requestFiltering/fileExtensions" -name "allowUnlisted" -value "False"
+#4.8 (L1) Ensure Handler is not granted Write and Script/Execute (Manual)
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -filter "system.webServer/handlers" -name "accessPolicy" -value "Read,Script"
+Set-WebConfigurationProperty -pspath "MACHINE/WEBROOT/APPHOST/$website"  -filter "system.webServer/handlers" -name "accessPolicy" -value "Read,Script"
+#4.9 (L1) Ensure 'notListedIsapisAllowed' is set to false (Automated)
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -filter "system.webServer/security/isapiCgiRestriction" -name "notListedIsapisAllowed" -value "False"
+Set-WebConfigurationProperty -pspath "MACHINE/WEBROOT/APPHOST/$website" -filter "system.webServer/security/isapiCgiRestriction" -name "notListedIsapisAllowed" -value "False"
+#4.10 (L1) Ensure 'notListedCgisAllowed' is set to false (Automated)
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -filter "system.webServer/security/isapiCgiRestriction" -name "notListedCgisAllowed" -value "False"
+Set-WebConfigurationProperty -pspath "MACHINE/WEBROOT/APPHOST/$website" -filter "system.webServer/security/isapiCgiRestriction" -name "notListedCgisAllowed" -value "False"
+#4.11 (L1) Ensure 'Dynamic IP Address Restrictions' is enabled (Manual)
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -filter "system.webServer/security/dynamicIpSecurity/denyByConcurrentRequests" -name "enabled" -value "True"
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -filter "system.webServer/security/dynamicIpSecurity/denyByConcurrentRequests" -name "maxConcurrentRequests" -value 1
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -location "$website" -filter "system.webServer/security/dynamicIpSecurity/denyByConcurrentRequests" -name "enabled" -value "True"
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -location "$website" -filter "system.webServer/security/dynamicIpSecurity/denyByConcurrentRequests" -name "maxConcurrentRequests" -value 1
+#5.1 (L1) Ensure Default IIS web log location is moved (Automated) - Commented for convenience 
+#Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -filter "system.applicationHost/sites/siteDefaults/logFile" -name "directory" -value <new log location>
+#7.1 (L2) Ensure HSTS Header is set (Manual)
+C:\Windows\System32\inetsrv\appcmd.exe set config -section:system.webServer/httpProtocol /+"customHeaders.[name='StrictTransport-Security',value='max-age=480; preload']"
+#7.2 (L1) Ensure SSLv2 is Disabled (Automated)
+New-Item 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\SSL 2.0\Server' -Force | Out-Null
+New-Item 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\SSL 2.0\Client' -Force | Out-Null
+New-ItemProperty -path 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\SSL 2.0\Server' -name 'Enabled' -value '0' -PropertyType 'DWord' -Force | Out-Null
+New-ItemProperty -path 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\SSL 2.0\Client' -name 'Enabled' -value '0' -PropertyType 'DWord' -Force | Out-Null
+New-ItemProperty -path 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\SSL 2.0\Server' -name 'DisabledByDefault' -value '1' -PropertyType 'DWord' -Force | Out-Null
+New-ItemProperty -path 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\SSL 2.0\Client' -name 'DisabledByDefault' -value '1' -PropertyType 'DWord' -Force | Out-Null
+#7.3 (L1) Ensure SSLv3 is Disabled (Automated)
+New-Item 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\SSL 3.0\Server' -Force | Out-Null
+New-Item 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\SSL 3.0\Client' -Force | Out-Null
+New-ItemProperty -path 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\SSL 3.0\Server' -name 'Enabled' -value '0' -PropertyType 'DWord' -Force | Out-Null
+New-ItemProperty -path 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\SSL 3.0\Client' -name 'Enabled' -value '0' -PropertyType 'DWord' -Force | Out-Null
+New-ItemProperty -path 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\SSL 3.0\Server' -name 'DisabledByDefault' -value '1' -PropertyType 'DWord' -Force | Out-Null
+New-ItemProperty -path 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\SSL 3.0\Client' -name 'DisabledByDefault' -value '1' -PropertyType 'DWord' -Force | Out-Null
+#7.4 (L1) Ensure TLS 1.0 is Disabled (Automated)
+New-Item 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.0\Server' -Force | Out-Null
+New-Item 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.0\Client' -Force | Out-Null
+New-ItemProperty -path 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.0\Server' -name 'Enabled' -value '0' -PropertyType 'DWord' -Force | Out-Null
+New-ItemProperty -path 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.0\Client' -name 'Enabled' -value '0' -PropertyType 'DWord' -Force | Out-Null
+New-ItemProperty -path 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.0\Server' -name 'DisabledByDefault' -value '1' -PropertyType 'DWord' -Force | Out-Null
+New-ItemProperty -path 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.0\Client' -name 'DisabledByDefault' -value '1' -PropertyType 'DWord' -Force | Out-Null
+#7.5 (L1) Ensure TLS 1.1 is Disabled (Automated)
+New-Item 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.1\Server' -Force | Out-Null 
+New-Item 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.1\Client' -Force | Out-Null 
+New-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.1\Server' -Name 'Enabled' -Value '0' -PropertyType 'DWord' -Force | Out-Null 
+New-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.1\Client' -Name 'Enabled' -Value '0' -PropertyType 'DWord' -Force | Out-Null 
+New-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.1\Server' -Name 'DisabledByDefault' -Value '1' -PropertyType 'DWord' -Force | Out-Null 
+New-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.1\Client' -Name 'DisabledByDefault' -Value '1' -PropertyType 'DWord' -Force | Out-Null
+#7.6 (L1) Ensure TLS 1.2 is Enabled (Automated)
+New-Item 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.2\Server' -Force | Out-Null
+New-ItemProperty -path 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.2\Server' -name 'Enabled' -value '1' -PropertyType 'DWord' -Force | Out-Null
+New-ItemProperty -path 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.2\Server' -name 'DisabledByDefault' -value '0' -PropertyType 'DWord' -Force | Out-Null
+#7.7 (L1) Ensure NULL Cipher Suites is Disabled (Automated)
+New-Item 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Ciphers\NULL' -Force | Out-Null
+New-ItemProperty -path 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Ciphers\NULL' -name 'Enabled' -value '0' -PropertyType 'DWord' -Force | Out-Null
+#7.8 (L1) Ensure DES Cipher Suites is Disabled (Automated)
+(Get-Item 'HKLM:\').OpenSubKey('SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Ciphers', $true).CreateSubKey('DES 56/56')
+New-ItemProperty -path 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Ciphers\DES 56/56' -name 'Enabled' -value '0' -PropertyType 'DWord' -Force | Out-Null
+#7.9 (L1) Ensure RC4 Cipher Suites is Disabled (Automated)
+(Get-Item 'HKLM:\').OpenSubKey('SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Ciphers', $true).CreateSubKey('RC4 40/128')
+New-ItemProperty -path 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Ciphers\RC4 40/128' -name 'Enabled' -value '0' -PropertyType 'DWord' -Force | Out-Null
+(Get-Item 'HKLM:\').OpenSubKey('SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Ciphers', $true).CreateSubKey('RC4 56/128')
+New-ItemProperty -path 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Ciphers\RC4 56/128' -name 'Enabled' -value '0' -PropertyType 'DWord' -Force | Out-Null
+(Get-Item 'HKLM:\').OpenSubKey('SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Ciphers', $true).CreateSubKey('RC4 64/128')
+New-ItemProperty -path 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Ciphers\RC4 64/128' -name 'Enabled' -value '0' -PropertyType 'DWord' -Force | Out-Null
+(Get-Item 'HKLM:\').OpenSubKey('SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Ciphers', $true).CreateSubKey('RC4 128/128')
+New-ItemProperty -path 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Ciphers\RC4 128/128' -name 'Enabled' -value '0' -PropertyType 'DWord' -Force | Out-Null
+#7.10 (L1) Ensure AES 128/128 Cipher Suite is Disabled (Automated)
+(Get-Item 'HKLM:\').OpenSubKey('SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Ciphers', $true).CreateSubKey('AES 128/128')
+New-ItemProperty -path 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Ciphers\AES 128/128' -name 'Enabled' -value '0' -PropertyType 'DWord' -Force | Out-Null
+#7.11 (L1) Ensure AES 256/256 Cipher Suite is Enabled (Automated)
+(Get-Item 'HKLM:\').OpenSubKey('SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Ciphers', $true).CreateSubKey('AES 256/256')
+New-ItemProperty -path 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Ciphers\AES 256/256' -name 'Enabled' -value '1' -PropertyType 'DWord' -Force | Out-Null
+#7.12 (L2) Ensure TLS Cipher Suite ordering is Configured (Automated)
+New-Item 'HKLM:\SOFTWARE\Policies\Microsoft\Cryptography\Configuration\SSL\00010002' -Force | Out-Null
+New-ItemProperty -path 'HKLM:\SOFTWARE\Policies\Microsoft\Cryptography\Configuration\SSL\00010002' -name 'Functions' -value 'TLS_AES_256_GCM_SHA384,TLS_AES_128_GCM_SHA256,TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA384,TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256,TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA384,TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256' -PropertyType 'MultiString' -Force | Out-Null
 
-$appcmd = "$env:windir\System32\inetsrv\appcmd.exe"
+#STIGS & Misc
+#These settings are mainly derived from STIGS. A few are from pass PRs and TRs and from common sense.
+#STIGS links: https://stigviewer.com/stig/microsoft_iis_10.0_server/ https://stigviewer.com/stig/microsoft_iis_10.0_site/ 
 
-function Write-Section {
-    param([string]$Text)
-    Write-Host "`n=== $Text ===" -ForegroundColor Cyan
-}
-
-function Set-WebConfigSafe {
-    param(
-        [Parameter(Mandatory=$true)][string]$PSPath,
-        [Parameter(Mandatory=$true)][string]$Filter,
-        [Parameter(Mandatory=$true)][string]$Name,
-        [Parameter(Mandatory=$true)]$Value,
-        [string]$Location = $null
-    )
-
-    try {
-        if ($Location) {
-            Set-WebConfigurationProperty -PSPath $PSPath -Location $Location -Filter $Filter -Name $Name -Value $Value -ErrorAction Stop
-        } else {
-            Set-WebConfigurationProperty -PSPath $PSPath -Filter $Filter -Name $Name -Value $Value -ErrorAction Stop
-        }
-        Write-Host "Set $Filter/$Name = $Value" -ForegroundColor Green
-    } catch {
-        Write-Host "Could not set $Filter/$Name -- $($_.Exception.Message)" -ForegroundColor Yellow
-    }
-}
-
-function Remove-IISHeader {
-    param([Parameter(Mandatory=$true)][string]$Name)
-
-    try {
-        Remove-WebConfigurationProperty `
-            -PSPath "MACHINE/WEBROOT/APPHOST" `
-            -Filter "system.webServer/httpProtocol/customHeaders" `
-            -Name "." `
-            -AtElement @{name=$Name} `
-            -ErrorAction SilentlyContinue
-    } catch {}
-}
-
-function Set-IISHeader {
-    param(
-        [Parameter(Mandatory=$true)][string]$Name,
-        [Parameter(Mandatory=$true)][string]$Value
-    )
-
-    Remove-IISHeader -Name $Name
-
-    try {
-        Add-WebConfigurationProperty `
-            -PSPath "MACHINE/WEBROOT/APPHOST" `
-            -Filter "system.webServer/httpProtocol/customHeaders" `
-            -Name "." `
-            -Value @{name=$Name; value=$Value} `
-            -ErrorAction Stop
-
-        Write-Host "Set header $Name: $Value" -ForegroundColor Green
-    } catch {
-        Write-Host "Could not set header $Name -- $($_.Exception.Message)" -ForegroundColor Yellow
-    }
-}
-
-Write-Section "Creating IIS backup"
-try {
-    & $appcmd add backup "PreSafeIISHardening_$(Get-Date -Format yyyyMMdd_HHmmss)" | Out-Host
-} catch {
-    Write-Host "Could not create IIS backup -- $($_.Exception.Message)" -ForegroundColor Yellow
-}
-
-Write-Section "Installing useful IIS features if available"
-if (Get-Command Get-WindowsFeature -ErrorAction SilentlyContinue) {
-    try { Install-WindowsFeature Web-Http-Logging -ErrorAction SilentlyContinue | Out-Null } catch {}
-    try { Install-WindowsFeature Web-Request-Filtering -ErrorAction SilentlyContinue | Out-Null } catch {}
-    try { Install-WindowsFeature Web-IP-Security -ErrorAction SilentlyContinue | Out-Null } catch {}
-
-    # Disable WebDAV if installed.
-    try {
-        $webdav = Get-WindowsFeature Web-DAV-Publishing -ErrorAction SilentlyContinue
-        if ($webdav -and $webdav.Installed) {
-            Uninstall-WindowsFeature Web-DAV-Publishing -ErrorAction SilentlyContinue | Out-Null
-            Write-Host "Uninstalled WebDAV Publishing feature." -ForegroundColor Green
-        } else {
-            Write-Host "WebDAV Publishing feature is not installed." -ForegroundColor Green
-        }
-    } catch {
-        Write-Host "Could not check/uninstall WebDAV feature -- $($_.Exception.Message)" -ForegroundColor Yellow
-    }
+#More Rapid Fail Protection
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST'  -filter "system.applicationHost/applicationPools/applicationPoolDefaults/processModel" -name "identityType" -value "ApplicationPoolIdentity"
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST'  -filter "system.applicationHost/applicationPools/applicationPoolDefaults/processModel" -name "pingingEnabled" -value "False"
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST'  -filter "system.applicationHost/applicationPools/applicationPoolDefaults/processModel" -name "logonType" -value "LogonBatch"
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST'  -filter "system.applicationHost/applicationPools/applicationPoolDefaults/processModel" -name "logEventOnProcessModel" -value "IdleTimeout"
+# Specifies the number of minutes before a failure count for a process is reset
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST'  -filter "system.applicationHost/applicationPools/applicationPoolDefaults/failure" -name "rapidFailProtection" -value "True"
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST'  -filter "system.applicationHost/applicationPools/add[@name='$website']/failure" -name "rapidFailProtectionInterval" -value "00:05:00"
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST'  -filter "system.applicationHost/applicationPools/add[@name='.NET v4.5 Classic']/failure" -name "rapidFailProtectionInterval" -value "00:05:00"
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST'  -filter "system.applicationHost/applicationPools/add[@name='.NET v4.5']/failure" -name "rapidFailProtectionInterval" -value "00:05:00"
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST'  -filter "system.applicationHost/applicationPools/applicationPoolDefaults/failure" -name "rapidFailProtectionMaxCrashes" -value 5
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST'  -filter "system.applicationHost/applicationPools/applicationPoolDefaults/failure" -name "rapidFailProtectionInterval" -value "00:05:00"
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST'  -filter "system.applicationHost/applicationPools/applicationPoolDefaults/processModel" -name "maxProcesses" -value 1
+#Set timeouts
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT'  -filter "system.web/sessionState" -name "timeout" -value "00:05:00"
+Set-WebConfigurationProperty -pspath "MACHINE/WEBROOT/APPHOST/$website"  -filter "system.web/sessionState" -name "timeout" -value "00:05:00"
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST'  -filter "system.applicationHost/applicationPools/applicationPoolDefaults/processModel" -name "idleTimeout" -value "00:05:00"
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST'  -filter "system.applicationHost/applicationPools/applicationPoolDefaults/processModel" -name "idleTimeoutAction" -value "Terminate"
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT'  -filter "system.web/authentication/forms" -name "timeout" -value "00:05:00"
+Set-WebConfigurationProperty -pspath "MACHINE/WEBROOT/APPHOST/$website"  -filter "system.web/authentication/forms" -name "timeout" -value "00:05:00"
+#Enables and Configure Logging
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST'  -filter "system.applicationHost/log/centralBinaryLogFile" -name "enabled" -value "False"
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST'  -filter "system.applicationHost/log/centralW3CLogFile" -name "period" -value "Hourly"
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -location "$website" -filter "system.webServer/httpLogging" -name "dontLog" -value "False"
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST'  -filter "system.applicationHost/log/centralBinaryLogFile" -name "period" -value "Hourly"
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST'  -filter "system.applicationHost/log/centralW3CLogFile" -name "enabled" -value "True"
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST'  -filter "system.applicationHost/log/centralW3CLogFile" -name "logExtFileFlags" -value "Date,Time,ClientIP,UserName,UserAgent,Referer"
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST'  -filter "system.webServer/httpLogging" -name "selectiveLogging" -value "LogAll"
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -location "$website" -filter "system.webServer/httpLogging" -name "selectiveLogging" -value "LogAll"
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST'  -filter "system.webServer/httpLogging" -name "dontLog" -value "False"
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST'  -filter "system.applicationHost/sites/siteDefaults/logFile" -name "logFormat" -value "W3C"
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST'  -filter "system.applicationHost/sites/siteDefaults/logFile" -name "enabled" -value "True"
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST'  -filter "system.applicationHost/sites/siteDefaults/logFile" -name "logTargetW3C" -value "File,ETW"
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST'  -filter "system.applicationHost/log" -name "centralLogFileMode" -value "CentralW3C"
+#Disable Bypassing of Login Page
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST'  -filter "system.webServer/security/authorization" -name "bypassLoginPages" -value "False"
+#Disable Basic Authentication
+#Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -location '$website' -filter "system.webServer/security/authentication/basicAuthentication" -name "enabled" -value "False"
+#Disable/Enable Anonymous Authentication
+$AnonAuth = Read-Host -Prompt "Enable Anonymous Authentication? [y/n]"
+if ($AnonAuth -eq "y" -or $confirm -eq "yes") {
+    Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -location "$website" -filter "system.webServer/security/authentication/anonymousAuthentication" -name "enabled" -value "True"
 } else {
-    Write-Host "Get-WindowsFeature not available. Skipping feature install/uninstall checks." -ForegroundColor Yellow
+    Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -location "$website" -filter "system.webServer/security/authentication/anonymousAuthentication" -name "enabled" -value "False"
 }
+#Disable Windows Authentication
+#Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -location '$website' -filter "system.webServer/security/authentication/windowsAuthentication" -name "enabled" -value "True"
+#Disable ASP.NET Impersonation
+Set-WebConfigurationProperty -pspath "MACHINE/WEBROOT/APPHOST/$website"  -filter "system.web/identity" -name "impersonate" -value "False"
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT'  -filter "system.web/identity" -name "impersonate" -value "False"
+#Set Request Limit and recycling
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST'  -filter "system.applicationHost/applicationPools/applicationPoolDefaults/recycling" -name "logEventOnRecycle" -value "Time,Requests,Schedule,Memory,IsapiUnhealthy,OnDemand,ConfigChange,PrivateMemory"
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST'  -filter "system.applicationHost/applicationPools/applicationPoolDefaults/recycling/periodicRestart" -name "requests" -value 7
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST'  -filter "system.applicationHost/applicationPools/applicationPoolDefaults/recycling/periodicRestart" -name "time" -value "03:00:00"
+#Generate unique session identifiers
+Set-WebConfigurationProperty -pspath "MACHINE/WEBROOT/APPHOST/$website"  -filter "system.web/sessionState" -name "mode" -value "InProc"
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT'  -filter "system.web/sessionState" -name "mode" -value "InProc"
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -location "$website" -filter "system.webServer/asp/session" -name "keepSessionIdSecure" -value "True"
+#Session ID isn't sent to clients
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST'  -filter "system.webServer/asp/session" -name "keepSessionIdSecure" -value "True"
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -location "$website" -filter "system.webServer/asp/session" -name "keepSessionIdSecure" -value "True"
 
-Write-Section "Disabling WebDAV module and handler"
-try {
-    & $appcmd set config /section:system.webServer/modules /-"[name='WebDAVModule']" /commit:apphost 2>$null | Out-Null
-    & $appcmd set config /section:system.webServer/handlers /-"[name='WebDAV']" /commit:apphost 2>$null | Out-Null
-    Write-Host "Removed WebDAV module/handler if present." -ForegroundColor Green
-} catch {
-    Write-Host "Could not remove WebDAV module/handler -- $($_.Exception.Message)" -ForegroundColor Yellow
-}
+#X-Content-Type-Options Header Added
+Add-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST'  -filter "system.webServer/httpProtocol/customHeaders" -name "." -value @{name='X-Content-Type-Options';value='nosniff'}
+#Content-Security-Policy Header
+Add-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST'  -filter "system.webServer/httpProtocol/customHeaders" -name "." -value @{name='Content-Security-Policy';value='default-src ''self'' 127.0.0.1; script-src ''unsafe-inline'';'}
+#X-Frame Options
+Add-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST'  -filter "system.webServer/httpProtocol/customHeaders" -name "." -value @{name='X-Frame-Options';value='DENY'}
+#X-XSS-Protection
+Add-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST'  -filter "system.webServer/httpProtocol/customHeaders" -name "." -value @{name='X-XSS-Protection';value='1; mode=block'}
 
-Write-Section "Disabling directory browsing"
-Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Filter "system.webServer/directoryBrowse" -Name "enabled" -Value $false
+##FTP CONFIG
+#6.1 (L1) Ensure FTP requests are encrypted (Manual)
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -filter "system.applicationHost/sites/siteDefaults/ftpServer/security/ssl" -name "controlChannelPolicy" -value "SslRequire"
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -filter "system.applicationHost/sites/siteDefaults/ftpServer/security/ssl" -name "dataChannelPolicy" -value "SslRequire"
+#6.2 (L1) Ensure FTP Logon attempt restrictions is enabled (Manual)
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -filter "system.ftpServer/security/authentication/denyByFailure" -name "enabled" -value "True"
 
-foreach ($site in Get-Website) {
-    Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Location $site.Name -Filter "system.webServer/directoryBrowse" -Name "enabled" -Value $false
-}
+#Common Sense
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -location "$ftpsite" -filter "system.ftpServer/security/ipSecurity" -name "enableReverseDns" -value "False"
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -location "$ftpsite" -filter "system.ftpServer/security/ipSecurity" -name "allowUnlisted" -value "False"
 
-Write-Section "Disabling detailed IIS error pages"
-# IIS Manager > Error Pages > Edit Feature Settings > Custom error pages.
-Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Filter "system.webServer/httpErrors" -Name "errorMode" -Value "Custom"
-Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Filter "system.webServer/httpErrors" -Name "existingResponse" -Value "Replace"
+#Request Filtering
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -location "$ftpsite" -filter "system.ftpServer/security/requestFiltering" -name "allowHighBitCharacters" -value "False"
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -location "$ftpsite" -filter "system.ftpServer/security/requestFiltering/fileExtensions" -name "allowUnlisted" -value "False"
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -location "$ftpsite" -filter "system.ftpServer/security/requestFiltering/requestLimits" -name "maxAllowedContentLength" -value 0
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -location "$ftpsite" -filter "system.ftpServer/security/requestFiltering/requestLimits" -name "maxUrl" -value 4096
 
-foreach ($site in Get-Website) {
-    Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Location $site.Name -Filter "system.webServer/httpErrors" -Name "errorMode" -Value "Custom"
-    Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Location $site.Name -Filter "system.webServer/httpErrors" -Name "existingResponse" -Value "Replace"
-}
+#Make Backup in case smth happens
+C:\Windows\System32\inetsrv\appcmd.exe add backup PostScript
 
-Write-Section "Enabling IIS logging for all requests"
-Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Filter "system.applicationHost/sites/siteDefaults/logFile" -Name "enabled" -Value $true
-Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Filter "system.applicationHost/sites/siteDefaults/logFile" -Name "logFormat" -Value "W3C"
-Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Filter "system.applicationHost/sites/siteDefaults/logFile" -Name "period" -Value "Daily"
-Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Filter "system.applicationHost/sites/siteDefaults/logFile" -Name "logTargetW3C" -Value "File,ETW"
-Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Filter "system.applicationHost/sites/siteDefaults/logFile" -Name "logExtFileFlags" -Value "Date,Time,ClientIP,UserName,ServerIP,Method,UriStem,UriQuery,HttpStatus,Win32Status,BytesSent,BytesRecv,TimeTaken,ServerPort,UserAgent,Referer,Host,HttpSubStatus"
-
-Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Filter "system.webServer/httpLogging" -Name "dontLog" -Value $false
-Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Filter "system.webServer/httpLogging" -Name "selectiveLogging" -Value "LogAll"
-
-foreach ($site in Get-Website) {
-    try {
-        Set-ItemProperty "IIS:\Sites\$($site.Name)" -Name logFile.enabled -Value $true -ErrorAction Stop
-        Write-Host "Enabled logging for site: $($site.Name)" -ForegroundColor Green
-    } catch {
-        Write-Host "Could not enable site logging for $($site.Name) -- $($_.Exception.Message)" -ForegroundColor Yellow
-    }
-
-    Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Location $site.Name -Filter "system.webServer/httpLogging" -Name "dontLog" -Value $false
-    Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Location $site.Name -Filter "system.webServer/httpLogging" -Name "selectiveLogging" -Value "LogAll"
-}
-
-Write-Section "Configuring request filtering"
-# IIS Manager > Request Filtering > Edit Feature Settings > uncheck Allow double escaping.
-Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Filter "system.webServer/security/requestFiltering" -Name "allowDoubleEscaping" -Value $false
-Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Filter "system.webServer/security/requestFiltering" -Name "allowHighBitCharacters" -Value $false
-
-# Hide IIS Server header if this setting exists on the OS.
-Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Filter "system.webServer/security/requestFiltering" -Name "removeServerHeader" -Value $true
-
-# Request size/URL limits.
-Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Filter "system.webServer/security/requestFiltering/requestLimits" -Name "maxAllowedContentLength" -Value 30000000
-Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Filter "system.webServer/security/requestFiltering/requestLimits" -Name "maxUrl" -Value 4096
-Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Filter "system.webServer/security/requestFiltering/requestLimits" -Name "maxQueryString" -Value 2048
-
-# Disable HTTP TRACE.
-try {
-    & $appcmd set config /section:system.webServer/security/requestFiltering /-"verbs.[verb='TRACE']" /commit:apphost 2>$null | Out-Null
-    & $appcmd set config /section:system.webServer/security/requestFiltering /+"verbs.[verb='TRACE',allowed='False']" /commit:apphost | Out-Null
-    Write-Host "Disabled TRACE method." -ForegroundColor Green
-} catch {
-    Write-Host "Could not disable TRACE -- $($_.Exception.Message)" -ForegroundColor Yellow
-}
-
-Write-Section "Configuring file extension allowlist"
-# Blocks unlisted file extensions after allowing common web app extensions.
-# If a site gets 404.7, add the needed extension to this list and rerun.
-$AllowedExtensions = @(
-    "",
-    ".aspx",
-    ".ashx",
-    ".asmx",
-    ".axd",
-    ".svc",
-    ".html",
-    ".htm",
-    ".css",
-    ".js",
-    ".json",
-    ".xml",
-    ".png",
-    ".jpg",
-    ".jpeg",
-    ".gif",
-    ".ico",
-    ".svg",
-    ".woff",
-    ".woff2",
-    ".ttf",
-    ".eot",
-    ".map"
-)
-
-$DeniedExtensions = @(
-    ".config",
-    ".cs",
-    ".vb",
-    ".csproj",
-    ".vbproj",
-    ".sln",
-    ".suo",
-    ".user",
-    ".sql",
-    ".bak",
-    ".old",
-    ".zip",
-    ".7z",
-    ".rar",
-    ".log",
-    ".ini",
-    ".ps1",
-    ".psm1",
-    ".bat",
-    ".cmd",
-    ".exe",
-    ".dll",
-    ".pdb"
-)
-
-foreach ($ext in $AllowedExtensions) {
-    try {
-        & $appcmd set config /section:system.webServer/security/requestFiltering /-"fileExtensions.[fileExtension='$ext']" /commit:apphost 2>$null | Out-Null
-        & $appcmd set config /section:system.webServer/security/requestFiltering /+"fileExtensions.[fileExtension='$ext',allowed='True']" /commit:apphost 2>$null | Out-Null
-        Write-Host "Allowed extension: '$ext'" -ForegroundColor Green
-    } catch {
-        Write-Host "Could not allow extension '$ext' -- $($_.Exception.Message)" -ForegroundColor Yellow
-    }
-}
-
-foreach ($ext in $DeniedExtensions) {
-    try {
-        & $appcmd set config /section:system.webServer/security/requestFiltering /-"fileExtensions.[fileExtension='$ext']" /commit:apphost 2>$null | Out-Null
-        & $appcmd set config /section:system.webServer/security/requestFiltering /+"fileExtensions.[fileExtension='$ext',allowed='False']" /commit:apphost 2>$null | Out-Null
-        Write-Host "Denied extension: '$ext'" -ForegroundColor Green
-    } catch {
-        Write-Host "Could not deny extension '$ext' -- $($_.Exception.Message)" -ForegroundColor Yellow
-    }
-}
-
-Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Filter "system.webServer/security/requestFiltering/fileExtensions" -Name "allowUnlisted" -Value $false
-
-Write-Section "Setting handler access policy"
-# Prevent handlers from having Write/Execute together.
-Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Filter "system.webServer/handlers" -Name "accessPolicy" -Value "Read,Script"
-
-Write-Section "Disabling unlisted ISAPI/CGI execution"
-Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Filter "system.webServer/security/isapiCgiRestriction" -Name "notListedIsapisAllowed" -Value $false
-Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Filter "system.webServer/security/isapiCgiRestriction" -Name "notListedCgisAllowed" -Value $false
-
-Write-Section "Configuring clickjacking and security headers"
-Remove-IISHeader -Name "X-Powered-By"
-Set-IISHeader -Name "X-Frame-Options" -Value "DENY"
-Set-IISHeader -Name "X-Content-Type-Options" -Value "nosniff"
-Set-IISHeader -Name "Referrer-Policy" -Value "no-referrer"
-
-Write-Section "Limiting simultaneous requests"
-# General IIS total concurrent request limit.
-Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Filter "system.webServer/serverRuntime" -Name "appConcurrentRequestLimit" -Value 10
-
-# Per-client concurrent request limit if Dynamic IP Restrictions is installed.
-try {
-    Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Filter "system.webServer/security/dynamicIpSecurity/denyByConcurrentRequests" -Name "enabled" -Value $true
-    Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Filter "system.webServer/security/dynamicIpSecurity/denyByConcurrentRequests" -Name "maxConcurrentRequests" -Value 10
-} catch {
-    Write-Host "Dynamic IP concurrent request setting not available. Skipping." -ForegroundColor Yellow
-}
-
-Write-Section "Applying ASP.NET safer defaults"
-# These are ASP.NET settings, not app-specific authorization changes.
-Set-WebConfigSafe -PSPath "MACHINE/WEBROOT" -Filter "system.web/compilation" -Name "debug" -Value $false
-Set-WebConfigSafe -PSPath "MACHINE/WEBROOT" -Filter "system.web/trace" -Name "enabled" -Value $false
-Set-WebConfigSafe -PSPath "MACHINE/WEBROOT" -Filter "system.web/customErrors" -Name "mode" -Value "On"
-
-foreach ($site in Get-Website) {
-    Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Location $site.Name -Filter "system.web/compilation" -Name "debug" -Value $false
-    Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Location $site.Name -Filter "system.web/trace" -Name "enabled" -Value $false
-    Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Location $site.Name -Filter "system.web/customErrors" -Name "mode" -Value "On"
-}
-
-
-Write-Section "Enabling IIS Anonymous Authentication"
-# IIS Manager > Authentication > Anonymous Authentication > Enable.
-# This is common for public web apps, but verify the README before keeping it.
-Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Filter "system.webServer/security/authentication/anonymousAuthentication" -Name "enabled" -Value $true
-
-foreach ($site in Get-Website) {
-    Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Location $site.Name -Filter "system.webServer/security/authentication/anonymousAuthentication" -Name "enabled" -Value $true
-}
-
-Write-Section "Requiring IIS SSL and 128-bit encryption"
-# IIS Manager > SSL Settings > Require SSL + Require 128-bit SSL.
-# IMPORTANT: configure an HTTPS binding/certificate first or the site may not load over HTTP.
-Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Filter "system.webServer/security/access" -Name "sslFlags" -Value "Ssl,Ssl128"
-
-foreach ($site in Get-Website) {
-    Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Location $site.Name -Filter "system.webServer/security/access" -Name "sslFlags" -Value "Ssl,Ssl128"
-}
-
-Write-Section "Applying FTP security baseline"
-# These settings apply only if FTP features/configuration are present.
-# If no FTP site exists, site-specific FTP settings are skipped instead of failing.
-
-# FTP logon attempt restrictions: deny IP addresses after repeated failed logons.
-Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Filter "system.ftpServer/security/authentication/denyByFailure" -Name "enabled" -Value $true
-Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Filter "system.ftpServer/security/authentication/denyByFailure" -Name "maxFailure" -Value 4
-Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Filter "system.ftpServer/security/authentication/denyByFailure" -Name "entryExpiration" -Value "00:30:00"
-
-# FTP site defaults: required SSL, 128-bit encryption, and logging for any future FTP sites.
-Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Filter "system.applicationHost/sites/siteDefaults/ftpServer/security/ssl" -Name "controlChannelPolicy" -Value "SslRequire"
-Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Filter "system.applicationHost/sites/siteDefaults/ftpServer/security/ssl" -Name "dataChannelPolicy" -Value "SslRequire"
-Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Filter "system.applicationHost/sites/siteDefaults/ftpServer/security/ssl" -Name "ssl128" -Value $true
-Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Filter "system.applicationHost/sites/siteDefaults/ftpServer/logFile" -Name "enabled" -Value $true
-Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Filter "system.applicationHost/sites/siteDefaults/ftpServer/logFile" -Name "logFormat" -Value "W3C"
-
-# Find existing FTP sites by checking for FTP bindings.
-$ftpSites = @(Get-ChildItem IIS:\Sites -ErrorAction SilentlyContinue | Where-Object {
-    ($_.Bindings.Collection | Where-Object { $_.protocol -eq "ftp" })
-})
-
-if (-not $ftpSites -or $ftpSites.Count -eq 0) {
-    Write-Host "No FTP sites found. Skipping FTP site-specific settings." -ForegroundColor Yellow
-} else {
-    foreach ($ftpSite in $ftpSites) {
-        $ftpSiteName = $ftpSite.Name
-        Write-Host "Configuring FTP site: $ftpSiteName" -ForegroundColor Cyan
-
-        # IIS Manager > FTP Authentication > Anonymous Authentication > Enable.
-        Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Location $ftpSiteName -Filter "system.ftpServer/security/authentication/anonymousAuthentication" -Name "enabled" -Value $true
-
-        # IIS Manager > FTP SSL Settings > Require SSL + Require 128-bit SSL.
-        # IMPORTANT: the FTP site must have an SSL certificate selected or FTPS logins may fail.
-        Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Location $ftpSiteName -Filter "system.ftpServer/security/ssl" -Name "controlChannelPolicy" -Value "SslRequire"
-        Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Location $ftpSiteName -Filter "system.ftpServer/security/ssl" -Name "dataChannelPolicy" -Value "SslRequire"
-        Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Location $ftpSiteName -Filter "system.ftpServer/security/ssl" -Name "ssl128" -Value $true
-
-        # IIS Manager > FTP Logging > Enable logging.
-        Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Location $ftpSiteName -Filter "system.ftpServer/logFile" -Name "enabled" -Value $true
-        Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Location $ftpSiteName -Filter "system.ftpServer/logFile" -Name "logFormat" -Value "W3C"
-    }
-}
-
-Write-Section "Checking C:\inetpub permissions"
-# Fixes common scoring item: users should not have write/full-control access to C:\inetpub.
-# This does not delete website files. It replaces broad user grants with read/execute only.
-$InetpubPaths = @("C:\inetpub", "C:\inetpub\wwwroot")
-
-foreach ($Path in $InetpubPaths) {
-    if (Test-Path $Path) {
-        try {
-            icacls $Path /remove:g Everyone 2>$null | Out-Null
-            icacls $Path /remove:g "Everyone" 2>$null | Out-Null
-            icacls $Path /grant:r "Users:(OI)(CI)(RX)" 2>$null | Out-Null
-            icacls $Path /grant:r "Authenticated Users:(OI)(CI)(RX)" 2>$null | Out-Null
-            icacls $Path /inheritance:e 2>$null | Out-Null
-            Write-Host "Checked/fixed permissions on $Path." -ForegroundColor Green
-        } catch {
-            Write-Host "Could not fix $Path permissions -- $($_.Exception.Message)" -ForegroundColor Yellow
-        }
-    } else {
-        Write-Host "$Path not found." -ForegroundColor Yellow
-    }
-}
-
-Write-Section "Setting app pool identity defaults"
-try {
-    Set-WebConfigSafe -PSPath "MACHINE/WEBROOT/APPHOST" -Filter "system.applicationHost/applicationPools/applicationPoolDefaults/processModel" -Name "identityType" -Value "ApplicationPoolIdentity"
-
-    foreach ($pool in Get-ChildItem IIS:\AppPools) {
-        try {
-            Set-ItemProperty "IIS:\AppPools\$($pool.Name)" -Name processModel.identityType -Value "ApplicationPoolIdentity" -ErrorAction Stop
-            Write-Host "Set app pool identity for $($pool.Name)" -ForegroundColor Green
-        } catch {
-            Write-Host "Could not set app pool identity for $($pool.Name) -- $($_.Exception.Message)" -ForegroundColor Yellow
-        }
-    }
-} catch {
-    Write-Host "Could not configure app pool identity defaults -- $($_.Exception.Message)" -ForegroundColor Yellow
-}
-
-Write-Section "Checking IIS system directory permissions"
-$InetSrvPath = "C:\Windows\System32\inetsrv"
-
-if (Test-Path $InetSrvPath) {
-    try {
-        # Removes explicit Everyone grants. This targets the scoring issue without rewriting the whole ACL.
-        icacls $InetSrvPath /remove:g Everyone 2>$null | Out-Null
-        icacls $InetSrvPath /inheritance:e 2>$null | Out-Null
-        Write-Host "Checked/fixed permissions on $InetSrvPath." -ForegroundColor Green
-    } catch {
-        Write-Host "Could not fix $InetSrvPath permissions -- $($_.Exception.Message)" -ForegroundColor Yellow
-    }
-} else {
-    Write-Host "$InetSrvPath not found." -ForegroundColor Yellow
-}
-
-Write-Section "Final verification"
-Write-Host "Directory browsing:" -ForegroundColor Cyan
-Get-WebConfigurationProperty -PSPath "MACHINE/WEBROOT/APPHOST" -Filter "system.webServer/directoryBrowse" -Name "enabled" | Select-Object Value
-
-Write-Host "`nHTTP errors:" -ForegroundColor Cyan
-Get-WebConfigurationProperty -PSPath "MACHINE/WEBROOT/APPHOST" -Filter "system.webServer/httpErrors" -Name "errorMode" | Select-Object Value
-
-Write-Host "`nRequest filtering:" -ForegroundColor Cyan
-Get-WebConfigurationProperty -PSPath "MACHINE/WEBROOT/APPHOST" -Filter "system.webServer/security/requestFiltering" -Name "allowDoubleEscaping" | Select-Object Value
-Get-WebConfigurationProperty -PSPath "MACHINE/WEBROOT/APPHOST" -Filter "system.webServer/security/requestFiltering/fileExtensions" -Name "allowUnlisted" | Select-Object Value
-
-Write-Host "`nHTTP logging:" -ForegroundColor Cyan
-Get-WebConfigurationProperty -PSPath "MACHINE/WEBROOT/APPHOST" -Filter "system.webServer/httpLogging" -Name "dontLog" | Select-Object Value
-Get-WebConfigurationProperty -PSPath "MACHINE/WEBROOT/APPHOST" -Filter "system.webServer/httpLogging" -Name "selectiveLogging" | Select-Object Value
-
-Write-Host "`nSecurity headers:" -ForegroundColor Cyan
-Get-WebConfiguration -PSPath "MACHINE/WEBROOT/APPHOST" -Filter "system.webServer/httpProtocol/customHeaders/add" | Select-Object name, value
-
-
-Write-Host "`nAnonymous authentication:" -ForegroundColor Cyan
-Get-WebConfigurationProperty -PSPath "MACHINE/WEBROOT/APPHOST" -Filter "system.webServer/security/authentication/anonymousAuthentication" -Name "enabled" | Select-Object Value
-
-Write-Host "`nSSL flags:" -ForegroundColor Cyan
-Get-WebConfigurationProperty -PSPath "MACHINE/WEBROOT/APPHOST" -Filter "system.webServer/security/access" -Name "sslFlags" | Select-Object Value
-
-Write-Host "`nFTP verification:" -ForegroundColor Cyan
-try {
-    Get-WebConfigurationProperty -PSPath "MACHINE/WEBROOT/APPHOST" -Filter "system.ftpServer/security/authentication/denyByFailure" -Name "enabled" | Select-Object Value
-    Get-WebConfigurationProperty -PSPath "MACHINE/WEBROOT/APPHOST" -Filter "system.ftpServer/security/authentication/denyByFailure" -Name "maxFailure" | Select-Object Value
-    Get-WebConfigurationProperty -PSPath "MACHINE/WEBROOT/APPHOST" -Filter "system.applicationHost/sites/siteDefaults/ftpServer/security/ssl" -Name "controlChannelPolicy" | Select-Object Value
-    Get-WebConfigurationProperty -PSPath "MACHINE/WEBROOT/APPHOST" -Filter "system.applicationHost/sites/siteDefaults/ftpServer/security/ssl" -Name "dataChannelPolicy" | Select-Object Value
-    Get-WebConfigurationProperty -PSPath "MACHINE/WEBROOT/APPHOST" -Filter "system.applicationHost/sites/siteDefaults/ftpServer/security/ssl" -Name "ssl128" | Select-Object Value
-    $ftpSitesVerify = @(Get-ChildItem IIS:\Sites -ErrorAction SilentlyContinue | Where-Object { ($_.Bindings.Collection | Where-Object { $_.protocol -eq "ftp" }) })
-    if ($ftpSitesVerify.Count -gt 0) {
-        $ftpSitesVerify | Select-Object Name, Bindings
-    } else {
-        Write-Host "No FTP sites found." -ForegroundColor Yellow
-    }
-} catch {
-    Write-Host "FTP verification skipped -- $($_.Exception.Message)" -ForegroundColor Yellow
-}
-
-Write-Section "Creating post-hardening IIS backup"
-try {
-    & $appcmd add backup "PostSafeIISHardening_$(Get-Date -Format yyyyMMdd_HHmmss)" | Out-Host
-} catch {
-    Write-Host "Could not create post-hardening backup -- $($_.Exception.Message)" -ForegroundColor Yellow
-}
-
-Write-Host "`nIIS hardening complete. Test each website in a browser." -ForegroundColor Green
-Write-Host "If a site returns 404.7, add the needed extension to `$AllowedExtensions and rerun." -ForegroundColor Yellow
+Write-Host -ForegroundColor Green "Installing and Removing Features"
+#1.7 (L1) Ensure' WebDav' feature is disabled (Automated)
+Uninstall-WindowsFeature Web-DAV-Publishing
+#Install Good Features
+Install-WindowsFeature -Name Web-Http-Logging
+Install-WindowsFeature Web-Request-Filtering
