@@ -111,6 +111,8 @@ Set-MpPreference -ReportingNonCriticalTimeOut 30000
 Set-MpPreference -SignatureUpdateCatchupInterval 1
 Set-MpPreference -SignatureUpdateInterval 7
 Set-MpPreference -SubmitSamplesConsent 0
+Set-MpPreference -UILockdown $false
+
 
 #Defender Reg Keys
 # Enable Windows Defender SmartScreen for Microsoft Edge
