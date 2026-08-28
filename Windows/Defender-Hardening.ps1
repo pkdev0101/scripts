@@ -115,6 +115,8 @@ Set-MpPreference -UILockdown $false
 Set-MpPreference -HighThreatDefaultAction 5
 Set-MpPreference -DisableScanningArchiveFiles $false
 setx /M MP_FORCE_USE_SANDBOX 1
+Set-MpPreference -ScanNetworkFiles $true
+Set-MpPreference -DisableBehaviorMonitoring $false
 
 
 #Defender Reg Keys
