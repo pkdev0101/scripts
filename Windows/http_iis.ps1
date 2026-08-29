@@ -1262,7 +1262,7 @@ foreach ($Path in $WebRootPaths) {
 
 
     Write-Host ""
-    Write-Host "Current ACL for $Path:" `
+    Write-Host "Current ACL for ${Path}:" `
         -ForegroundColor Cyan
 
 
