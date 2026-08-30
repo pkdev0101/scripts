@@ -277,6 +277,46 @@ path.write_text(''.join(lines))
 PY
 }
 
+remove_skip_grant_tables() {
+    python3 - "$SERVER_CONF" <<'PY'
+import re, sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+lines = path.read_text().splitlines(True)
+
+# Pattern to match skip-grant-tables (with or without =)
+pattern = re.compile(r'^[#;]*\s*skip-grant-tables\s*(?:=.*)?$', re.I)
+
+removed = False
+new_lines = []
+
+for line in lines:
+    if pattern.match(line.strip()):
+        removed = True
+        continue  # Skip this line
+    new_lines.append(line)
+
+if removed:
+    path.write_text(''.join(new_lines))
+
+sys.exit(0 if removed else 1)
+PY
+}
+
+# ==========================================================
+# REMOVE skip-grant-tables DIRECTIVE (CRITICAL)
+# ==========================================================
+
+echo
+echo "[*] Checking for and removing skip-grant-tables directive..."
+
+if remove_skip_grant_tables; then
+    echo "[+] skip-grant-tables directive removed from configuration"
+else
+    echo "[+] skip-grant-tables directive not found (good)"
+fi
+
 # ==========================================================
 # GENERAL SECURITY SETTINGS
 # ==========================================================

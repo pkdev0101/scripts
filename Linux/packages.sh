@@ -102,6 +102,9 @@ sudo apt autoremove --purge -y pixfrogger
 sudo apt autoremove --purge -y cowsay
 sudo apt autoremove --purge -y featherpad
 sudo apt autoremove --purge -y assaultcube
+sudo apt autoremove --purge -y amule
+sudo apt autoremove --purge -y nmapsi4
+sudo apt autoremove --purge -y xprobe
 sudo apt autoremove --purge -y kollision
 sudo apt autoremove --purge -y packit
 sudo apt autoremove --purge -y unbound
