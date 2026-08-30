@@ -1,0 +1,702 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Windows Deck Index — by service</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --paper:#EDF1F5;
+    --ink:#0E1B2E;
+    --ink-2:#4A5B71;
+    --card:#FFFFFF;
+    --line:#CBD6E2;
+    --accent:#0B57D0;
+    --amber:#8A5100;
+    --ok:#14724A;
+    --gap:#A02334;
+    --display:"Space Grotesk",system-ui,sans-serif;
+    --body:"IBM Plex Sans",system-ui,sans-serif;
+    --mono:"IBM Plex Mono",ui-monospace,Menlo,monospace;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{
+    background:var(--paper);
+    color:var(--ink);
+    font-family:var(--body);
+    font-size:15px;
+    line-height:1.5;
+    -webkit-font-smoothing:antialiased;
+  }
+  a{color:inherit}
+
+  /* ---------- masthead ---------- */
+  .masthead{
+    border-bottom:2px solid var(--ink);
+    background:var(--paper);
+    padding:28px 20px 0;
+  }
+  .masthead-inner{max-width:1180px;margin:0 auto}
+  .eyebrow{
+    font-family:var(--mono);
+    font-size:11px;
+    letter-spacing:.14em;
+    text-transform:uppercase;
+    color:var(--ink-2);
+    margin:0 0 6px;
+  }
+  h1{
+    font-family:var(--display);
+    font-weight:700;
+    font-size:clamp(28px,4.4vw,44px);
+    letter-spacing:-.02em;
+    line-height:1.05;
+    margin:0 0 10px;
+  }
+  .standfirst{
+    max-width:62ch;
+    color:var(--ink-2);
+    margin:0 0 22px;
+    font-size:15px;
+  }
+  .standfirst strong{color:var(--ink);font-weight:600}
+
+  /* ---------- controls ---------- */
+  .controls{
+    display:flex;
+    flex-wrap:wrap;
+    gap:12px;
+    align-items:center;
+    padding-bottom:18px;
+  }
+  .search{
+    flex:1 1 280px;
+    display:flex;
+    align-items:center;
+    gap:8px;
+    background:var(--card);
+    border:1px solid var(--line);
+    border-radius:2px;
+    padding:0 12px;
+  }
+  .search span{font-family:var(--mono);font-size:12px;color:var(--ink-2)}
+  .search input{
+    flex:1;
+    border:0;
+    outline:0;
+    background:transparent;
+    font-family:var(--body);
+    font-size:15px;
+    color:var(--ink);
+    padding:11px 0;
+  }
+  .search input::placeholder{color:#93A2B5}
+  .search:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px rgba(11,87,208,.16)}
+
+  .years{display:flex;gap:6px}
+  .yr{
+    font-family:var(--mono);
+    font-size:12px;
+    letter-spacing:.04em;
+    padding:10px 14px;
+    border:1px solid var(--line);
+    background:var(--card);
+    border-radius:2px;
+    cursor:pointer;
+    color:var(--ink-2);
+  }
+  .yr[aria-pressed="true"]{
+    background:var(--ink);
+    border-color:var(--ink);
+    color:#fff;
+  }
+  .yr:focus-visible,.search input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+  /* ---------- layout ---------- */
+  main{max-width:1180px;margin:0 auto;padding:26px 20px 80px}
+  .sect-head{
+    display:flex;
+    align-items:baseline;
+    gap:12px;
+    margin:34px 0 14px;
+    padding-bottom:8px;
+    border-bottom:1px solid var(--line);
+  }
+  .sect-head:first-child{margin-top:0}
+  .sect-head h2{
+    font-family:var(--display);
+    font-size:19px;
+    font-weight:700;
+    letter-spacing:-.01em;
+    margin:0;
+  }
+  .sect-head p{margin:0;color:var(--ink-2);font-size:13px}
+
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:14px}
+
+  /* ---------- service card ---------- */
+  .card{
+    background:var(--card);
+    border:1px solid var(--line);
+    border-radius:2px;
+    display:flex;
+    flex-direction:column;
+  }
+  .card-top{padding:14px 16px 12px;border-bottom:1px solid var(--line)}
+  .card h3{
+    font-family:var(--display);
+    font-size:17px;
+    font-weight:700;
+    letter-spacing:-.01em;
+    margin:0 0 6px;
+  }
+  .key{
+    font-family:var(--mono);
+    font-size:11.5px;
+    color:var(--ink-2);
+    word-break:break-word;
+    line-height:1.45;
+  }
+
+  /* signature: coverage strip */
+  .strip{display:flex;border-bottom:1px solid var(--line)}
+  .cell{
+    flex:1;
+    padding:7px 6px;
+    text-align:center;
+    font-family:var(--mono);
+    font-size:10.5px;
+    letter-spacing:.06em;
+    border-right:1px solid var(--line);
+    color:var(--ink-2);
+  }
+  .cell:last-child{border-right:0}
+  .cell.has{background:#E4EDFB;color:var(--accent);font-weight:500}
+  .cell.none{background:#FBECEE;color:var(--gap)}
+
+  .card-body{padding:6px 16px 14px}
+  .row{
+    display:flex;
+    gap:9px;
+    align-items:flex-start;
+    padding:7px 0;
+    border-bottom:1px dotted var(--line);
+  }
+  .row:last-child{border-bottom:0}
+  .tag{
+    flex:0 0 auto;
+    font-family:var(--mono);
+    font-size:10px;
+    letter-spacing:.05em;
+    padding:2px 5px;
+    border-radius:2px;
+    margin-top:2px;
+    border:1px solid;
+  }
+  .t26{color:var(--accent);border-color:#B6CCF0;background:#EDF3FD}
+  .t25{color:var(--amber);border-color:#E2C89A;background:#FBF4E8}
+  .t24{color:var(--ink-2);border-color:var(--line);background:#F3F6F9}
+  .row a{
+    font-size:13.5px;
+    text-decoration:none;
+    border-bottom:1px solid transparent;
+    line-height:1.4;
+  }
+  .row a:hover,.row a:focus-visible{border-bottom-color:var(--accent);color:var(--accent)}
+  .chk{
+    font-family:var(--mono);
+    font-size:10px;
+    color:var(--ok);
+    border:1px solid #A9D3C0;
+    background:#E9F5EF;
+    border-radius:2px;
+    padding:1px 4px;
+    margin-left:6px;
+    white-space:nowrap;
+  }
+  .note{
+    margin:8px 0 0;
+    font-size:12.5px;
+    color:var(--ink-2);
+    padding:8px 10px;
+    background:#F4F7FA;
+    border-left:2px solid var(--line);
+  }
+  .note b{color:var(--ink);font-weight:600}
+  .missing{
+    font-size:12.5px;
+    color:var(--gap);
+    font-family:var(--mono);
+    padding:7px 0 0;
+  }
+
+  /* ---------- rounds ---------- */
+  details.rounds{
+    background:var(--card);
+    border:1px solid var(--line);
+    border-radius:2px;
+    padding:0;
+    margin-bottom:10px;
+  }
+  details.rounds summary{
+    padding:13px 16px;
+    cursor:pointer;
+    font-family:var(--display);
+    font-weight:500;
+    font-size:15px;
+    list-style:none;
+    display:flex;
+    justify-content:space-between;
+    gap:10px;
+  }
+  details.rounds summary::-webkit-details-marker{display:none}
+  details.rounds summary .cnt{font-family:var(--mono);font-size:12px;color:var(--ink-2)}
+  details.rounds summary:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+  .round-list{
+    padding:0 16px 14px;
+    display:grid;
+    grid-template-columns:repeat(auto-fill,minmax(230px,1fr));
+    gap:2px 18px;
+  }
+  .round-list a{font-size:13.5px;text-decoration:none;padding:4px 0;display:block;border-bottom:1px dotted var(--line)}
+  .round-list a:hover,.round-list a:focus-visible{color:var(--accent)}
+
+  .empty{
+    display:none;
+    padding:40px 0;
+    text-align:center;
+    color:var(--ink-2);
+    font-family:var(--mono);
+    font-size:13px;
+  }
+  footer{
+    max-width:1180px;
+    margin:0 auto;
+    padding:0 20px 60px;
+    color:var(--ink-2);
+    font-size:12.5px;
+    line-height:1.6;
+  }
+  footer code{font-family:var(--mono);font-size:11.5px}
+  @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+  @media (max-width:560px){
+    .grid{grid-template-columns:1fr}
+    .years{width:100%}
+    .yr{flex:1;text-align:center}
+  }
+</style>
+</head>
+<body>
+
+<header class="masthead">
+  <div class="masthead-inner">
+    <p class="eyebrow">CyberAegis · Windows track · deck cross-reference</p>
+    <h1>Which deck covers this service?</h1>
+    <p class="standfirst">Every Windows presentation from the <strong>2024</strong>, <strong>2025</strong> and <strong>2026</strong> Drive folders, grouped by the service it covers. The three-cell strip on each card shows which seasons have a deck — a red cell means that service has no presentation for that year yet.</p>
+    <div class="controls">
+      <label class="search">
+        <span>find</span>
+        <input id="q" type="search" placeholder="Type a service, tool or port — iis, 445, defender, registry…" autocomplete="off">
+      </label>
+      <div class="years" role="group" aria-label="Filter by season">
+        <button class="yr" data-yr="2026" aria-pressed="true">2026</button>
+        <button class="yr" data-yr="2025" aria-pressed="true">2025</button>
+        <button class="yr" data-yr="2024" aria-pressed="true">2024</button>
+      </div>
+    </div>
+  </div>
+</header>
+
+<main>
+  <div class="sect-head">
+    <h2>Services &amp; roles</h2>
+    <p>Grouped by what breaks, not by week number</p>
+  </div>
+  <div class="grid" id="grid"></div>
+  <p class="empty" id="empty">No service matches that search.</p>
+
+  <div class="sect-head">
+    <h2>Practice &amp; training rounds</h2>
+    <p>Round-specific, cross-service — search these when you remember an image, not a topic</p>
+  </div>
+  <div id="rounds"></div>
+</main>
+
+<footer>
+  <p>Built from the Windows folders in Drive, not from the links in the Presentations/Images sheet — Drive's text export drops hyperlink targets, so the sheet's linked cells couldn't be followed directly. Titles and links come straight from Drive.</p>
+  <p><b>Read the small print:</b> cards marked <span class="chk">read</span> were opened and grouped on their actual contents, including the "also covers" notes. Everything else is grouped by title, so a deck may quietly cover a service it isn't named after.</p>
+</footer>
+
+<script>
+const D = [
+  {
+    name:"Windows Services (core)",
+    key:"services.msc · sc / Set-Service · HKLM\\SYSTEM\\CurrentControlSet\\Services",
+    items:[
+      {y:2026,t:"[WINDOWS] Services 2026",id:"1LqQjN--TjyRuAYNVbx-myq37en_3eYuS3auzvo80m5o",v:1},
+      {y:2025,t:"Windows Services 2025",id:"1fujWSgkJtcWZHBbZMeD_QehSXam2x1n-dBkqwvEJsYI"},
+      {y:2024,t:"Windows Services 2024",id:"1ETyJOzrE2Giw3Rs-7APHaPmmbraebrXoj4XzCDMq_w0"}
+    ],
+    note:"2026 deck also covers: startup types, Log On accounts (Local System risk), recovery actions as a persistence vector, service dependencies, svchost/DLL paths, and the registry Start values (2=auto, 3=manual, 4=disabled)."
+  },
+  {
+    name:"IIS / HTTP · Apache · Nginx",
+    key:"ports 80, 443 · W3SVC · C:\\inetpub · app pools",
+    items:[
+      {y:2026,t:"[WINDOWS] HTTP I - Apache, Nginx, IIS",id:"1yefobtkxrVzdAF1BQqpO-7y08jvhEBncbGZKECPj8RI",v:1},
+      {y:2025,t:"HTTP I - Apache, Nginx, IIS",id:"1dyvzGeUIGHl71eS5I1qcjqEmXLY53BOZptWXfa9xuco"},
+      {y:2024,t:"HTTP I - Apache, Nginx, IIS",id:"1wztb4K0zo-MoKXHCAuHnsmyAE7QiOIA6kZ8gb4MYB6Q"}
+    ],
+    note:"2026 deck also covers: inetpub and scripts-folder permissions, application pool identity, removing WebDAV, backdoor file extensions to sweep for (.asp, .aspx, .php, .cgi, .bak), and generating settings scripts from IIS Configuration Editor."
+  },
+  {
+    name:"FTP",
+    key:"port 21 · FTPS 21/TLS · SFTP 22 · FTPSVC · FileZilla",
+    items:[
+      {y:2026,t:"[WINDOWS] FTP II - IIS",id:"1TT8Teb1N-yn1r8yUWB46ue5Dacf9A4N7e38MIfc-cNE",v:1},
+      {y:2025,t:"[WINDOWS] FTP - I Filezilla",id:"12w96TrtLZ3ma6IkNcQXmUjLGlnp29F9ZUeH9byaq2QM"},
+      {y:2025,t:"FTP II - IIS",id:"1kegoCqxRV7tM6uZdRDoqW734XxltpuJS6Rg4ABb-3sw"},
+      {y:2024,t:"FTP - I Filezilla",id:"1v9CG5-65x5AQ4z0xzQidcyjuXWWsZSYqhpOVPmMaTr0"},
+      {y:2024,t:"FTP II - IIS",id:"16uTTMqoW6s4HJV9PLCTAHlxKsJsHwFpubQvWLQcZRE0"}
+    ],
+    note:"2026 deck also covers: anonymous auth, authorization rules, request filtering, SSL/cert settings, user isolation, IP restrictions and FTP logging. FileZilla server itself is only in the 2025/2024 FTP I decks."
+  },
+  {
+    name:"SMB / file sharing",
+    key:"port 445 · LanmanServer · share + NTFS permissions",
+    items:[
+      {y:2025,t:"SMB 2025",id:"1kdZQjP5JZ6rTNcbGii_7m8Ar8At0reCaZrq6cRDvmz8"},
+      {y:2024,t:"SMB 2024",id:"1lc3qr_pr7Opte3oApU8R7XsmG9xOf6xsUoOoCC3942c"}
+    ]
+  },
+  {
+    name:"Active Directory &amp; DNS",
+    key:"ports 389, 636, 53 · NTDS · domain controller roles",
+    items:[
+      {y:2025,t:"AD &amp; DNS I (2025)",id:"1LQ7wjl-uGKVa56hgj3l4P0pPUIGGevXwEv_pAYFWABc"},
+      {y:2025,t:"AD &amp; DNS II 25-26",id:"1GDmJ_UKsyUUIo3FPr9YoRJSpusZdGPBMVguFzoURt0k"},
+      {y:2025,t:"AD: Dark Arts",id:"1b-ubW2xZNkP4A9T5AasXMob8fY7SO-fUXO46FRNkyUw"},
+      {y:2024,t:"AD &amp; DNS I (2024)",id:"1aZ1nE4xxCywPcvbryS8NSwkgcTogkK8AkwZmFMUr2dM"},
+      {y:2024,t:"AD &amp; DNS II (2024)",id:"1fB-XKqudiVdTJ0fbRktOxPbGVOod-ZFd6ubref9eyuo"},
+      {y:2024,t:"AD: Dark Arts",id:"1D8VEhYuSgskCe_2rHNs_CKqDrUkMJw-Tw5viPZaXSgo"}
+    ]
+  },
+  {
+    name:"Databases",
+    key:"MySQL 3306 · MSSQL 1433",
+    items:[
+      {y:2025,t:"DBs I",id:"1Wo0AYgCn0sHZDPgG-FMGDkJ5JkzQLszpzHPi_tSQzl0"},
+      {y:2025,t:"DB II (2025)",id:"14hdDbIp9oCjCrarSOvQuGLwFvDuU-12X51uPqzmh7s4"},
+      {y:2024,t:"DBs I",id:"1U9E3yatyslGTlaqMTrN4GfYZIOFn3HBaKEiMHBPbpjs"},
+      {y:2024,t:"DB II (2024)",id:"1pax3bXYMh26jVjDxGhkK0xRHASv-QI5rcpp1dweYwm0"}
+    ]
+  },
+  {
+    name:"Mail",
+    key:"ports 25, 110, 143 · MailEnable",
+    items:[
+      {y:2025,t:"Mail 1 2025",id:"1Ii53tfrg0eXyF3uLQLPKv45JS-VBD13a8VA4gEyebJY"},
+      {y:2024,t:"Mail 1",id:"1PHQBzZqt7ZDm6Iie802zbXc0t2HNxIULt6V0OFukibE"},
+      {y:2024,t:"Copy of Mail I (2021-22 season)",id:"1m1zS6x1-iDG0AmRyBDvgeRXXq8LarU7RsuBouYuHbCc"}
+    ]
+  },
+  {
+    name:"PHP &amp; web apps",
+    key:"php.ini · IIS integration · WebApp stack",
+    items:[
+      {y:2025,t:"PHP 25/26",id:"1BFq_yWv8vX6HpzazN8wzQlPU0PfXFNfT9W05sgToxHA"},
+      {y:2025,t:"Webapps Introduction 2025",id:"1mVBeOQQ6VFvoAJyU0_B5dk77YcXHp9VQY9WzF-CXAsY"},
+      {y:2024,t:"PHP",id:"1ZItA47lLD3TUKIpsL1lDyLNbDK7nP0T2YgLUBCHGCS4"}
+    ]
+  },
+  {
+    name:"CMS — WordPress &amp; MediaWiki",
+    key:"wp-admin · LocalSettings.php · plugin + user management",
+    items:[
+      {y:2025,t:"WordPress 2025",id:"1KcdNSn-aOuKMjM1234KmV_RgtoLcdwzHgd3UI05mW-k"},
+      {y:2025,t:"MediaWiki - 2026",id:"1lbFFn4imxBey3lj7q4LHMSM_Z58S0uu68jikICuYIpo"},
+      {y:2024,t:"Wordpress",id:"1nscgD-m5q3xf1aIsDY20a3VxAiSZBxEUDuvbLsADw7g"},
+      {y:2024,t:"MediaWiki - 2024",id:"1waoZyMMUGxrYStm65yHP5L6-Glgr0jnFXgUbNsjJesw"},
+      {y:2024,t:"Wordpress.mp4 (video walkthrough)",id:"12eEbw8mYeRzDu2Za6ODGTvTalpc8vDN9",file:1}
+    ],
+    note:"The MediaWiki deck sitting in the 2025 folder is titled &ldquo;2026&rdquo; — it's the 25/26 season copy, not a new one."
+  },
+  {
+    name:"Remote management — WinRM &amp; RDP",
+    key:"WinRM 5985/5986 · RDP 3389 · Terminal Server role",
+    items:[
+      {y:2025,t:"Windows RM",id:"1DEdcFezMCZk3en2CXM84-zlzHI6ORkGRsU_NBiYh2Gw"}
+    ],
+    note:"No standalone RDP deck in any of the three folders. Closest coverage is the Terminal Server role in the Windows Server decks; the 2024 sheet lists an RDP video that isn't filed here."
+  },
+  {
+    name:"Windows Server roles",
+    key:"Server Manager · roles &amp; features · IE Enhanced Security",
+    items:[
+      {y:2026,t:"Windows Server (2026)",id:"1d-QjwGTZNQxAbscju_KFKlICyI8jzuWGyOF2_rxl53w",v:1},
+      {y:2025,t:"Windows Server (2025)",id:"12UwaW0ZZtYfyf2BThpOKFw0PjsF23bHSot979fpcTBU"},
+      {y:2024,t:"Windows Server (2024)",id:"1X9xthwynSVnKVqVcfwN4M15CFWnfXACRjzDwr0E7WdM"}
+    ],
+    note:"Useful as a router: the 2026 deck names the roles that host AD, DHCP, DNS, FTP, SMB, IIS and Remote Desktop, plus the server-to-workstation version mapping (Server 2019/22 ↔ Win 10, Server 25 ↔ Win 11)."
+  },
+  {
+    name:"Group Policy &amp; security policy",
+    key:"gpedit.msc · LGPO.exe · gpupdate /force · INF templates · STIGs",
+    items:[
+      {y:2026,t:"Group Policy - 2026",id:"10WIcQfYeaApTznKcsuT7IfA3AMVGn195B3_WBHCWn5s",v:1},
+      {y:2026,t:"2026 Local Security Policy Templates",id:"1AUtcMgzZ5nk7VwgnTkk_AEfPi1f8YLCLUB_5jWRCQSs"},
+      {y:2025,t:"Group Policy",id:"1S9_ELo9TYGSNKRanrL33BRr4TCz9VMwMcS_J7KTI1M4"},
+      {y:2025,t:"2026 Local Security Policy Templates",id:"1X1PjMxp9eNzEvFDderlsDSC0doJ5WFcBfcxPDVz5-zk"},
+      {y:2024,t:"Group Policy - 2024",id:"1dWGjmdTHtnkNpXzXyIndp_hxMrGhEzHD5hkWZQkVkao"},
+      {y:2024,t:"Local Security Policy Templates",id:"14wUnkHm_chfuqkQ0B7uHFcLBETxdQALYEn2HVJ4yuwE"}
+    ],
+    note:"2026 deck also covers: LGPO backup/apply workflow, resetting the GroupPolicy folders, Set-ItemProperty and reg add equivalents, and the ordering rule — run your GPO backup <b>before</b> your INF."
+  },
+  {
+    name:"Registry",
+    key:"regedit · HKLM · HKCU · policy keys",
+    items:[
+      {y:2026,t:"Windows W3 - Registry",id:"1XeK-QMOlLaP2Y3U7O4yRnneHfV7eOP7O2yM_Sew57Rw"},
+      {y:2025,t:"Windows Registry (AR)",id:"1HllHH6ICcti8uARn4rbFFUorCRyhXaTv6gWt-6FOpwU"},
+      {y:2025,t:"Copy of Windows Registry (AR)",id:"1gvTkM1Oh44hveF4SYaFa6GBIni45F052htjbr9kfYuM"}
+    ],
+    note:"No 2024 registry deck in that folder. Service keys are also covered from the service side in the Windows Services decks."
+  },
+  {
+    name:"Task Scheduler &amp; startups",
+    key:"taskschd.msc · Run / RunOnce keys · shell:startup · Autoruns",
+    items:[
+      {y:2026,t:"[WINDOWS] W3 - Task Scheduler + Startups (2026)",id:"1UtVacGNq_ZNF2i8qTMs6T6T4lY0YqxZWgXr4dZrcHNc",v:1},
+      {y:2025,t:"Task Scheduler + Startups (2025)",id:"1niAjijcV9lPAh4sdVYcvFe1QA4by3-dn7NcvCq1GWjc"},
+      {y:2024,t:"Task Scheduler + Startups",id:"1vzKbBfkJ-gBBXQ3uoR5O7OEEgsi4B1I9LJUxYgx6D-0"}
+    ],
+    note:"2026 deck also covers: the four Run/RunOnce registry paths, both startup folders, the clean-vs-dirty task diffing method, Get/Disable-ScheduledTask, and Autoruns."
+  },
+  {
+    name:"Defender, AV &amp; malware",
+    key:"MsMpEng · Set-MpPreference · ASR rules · exclusions",
+    items:[
+      {y:2026,t:"[WINDOWS] Windows Defender",id:"1CN6dS-3QHLm9ubD4j27wcdUYQEnbEVoVJeswRA4-GQw",v:1},
+      {y:2025,t:"Windows Defender",id:"1isT_qApgTeeCZKPDFHWSYQY5zP9mFl847HIR1UPrt74"},
+      {y:2025,t:"VirusTotal and MalwareBytes",id:"1_dbcEeqc5qMpp0k8Qz0Tf6qALExPrjTgCukCMNQbAtc"},
+      {y:2025,t:"VirusTotal and MalwareBytes (copy)",id:"1BVXwsfbU9su9CrUeelQWTkhSExK9J5xv6fmh9Pq3RIk"},
+      {y:2025,t:"Malware Hunting + Persistence",id:"1pwVE8DKcQcV0mYiiMF2IVPiaIbMu988cITIaTdLPZHs"},
+      {y:2024,t:"Windows Defender",id:"1e_qTIVqQqyxZI-Ly3ua5QmmdyI9ZYjesSvLfyplByTA"},
+      {y:2024,t:"VirusTotal and MalwareBytes",id:"1z78-dOyQtXoDhqYz8kzDmrlb6d9xAXt8kZxRyNK_blw"},
+      {y:2024,t:"Malware Hunting + Persistence",id:"1iua1h7q5XeTu9Kz7K3ic50NpmhjdUZN_cguUlhRn6-c"}
+    ],
+    note:"2026 deck also covers: exclusions (and the warning not to remove the scoring engine), allowed threats, SmartScreen, exploit protection, core isolation, ASR rules, and the Defender policy registry key. Two identical VirusTotal decks sit in the 2025 folder."
+  },
+  {
+    name:"Sysinternals &amp; process monitoring",
+    key:"Autoruns · Process Explorer · Procmon · TCPView · Sysmon · PsTools",
+    items:[
+      {y:2026,t:"[WINDOWS] Sysinternals 2026",id:"1XmDENNfbVrVZcJudsrdPj5OOW3InzDPiS4EoM5DXFiY",v:1},
+      {y:2025,t:"Sysinternals 2025",id:"1YO2p_ThU4igiify3OgEEd4FaYk03eOsIHB1oZyKIuZU"}
+    ],
+    note:"2026 deck also covers: TCPView for port-to-process mapping, Sysmon install and Event Viewer log path, ListDLLs, and the Process Explorer colour coding. No 2024 Sysinternals deck in that folder — an older copy lives outside it."
+  },
+  {
+    name:"Forensics &amp; logging",
+    key:"Event Viewer · forensic question workflow",
+    items:[
+      {y:2026,t:"[WINDOWS] Forensics 2026",id:"1Tcad7f1XlgfljlTLSiD5XKlWRXeAjFaLPzz_wYrjtSY"},
+      {y:2025,t:"Forensics",id:"1HTQFUYM7Gh-s_LcWBsuwla2PgBW6-U0gk_0RRt9WeWI"},
+      {y:2025,t:"Basic forensics",id:"1_fppXvZ61wTZmyBMp7yRm5nc2Q20_C5rBqA476yCP3M"},
+      {y:2024,t:"Basic Forensics",id:"1yBBL3IcxKC2GrL59KLr9khaiKdFb5V4PltaTnbM3WVE"}
+    ]
+  },
+  {
+    name:"Permissions",
+    key:"NTFS ACLs · icacls · permission hierarchy",
+    items:[
+      {y:2025,t:"Windows Permissions",id:"1DDtGw3z88UbTTu1F8BxBWqHAfPUjNxFgFf3HmOsozrc"},
+      {y:2024,t:"Windows Permissions",id:"19iIlkxLEYq8g9rNJvzSH6bBX2uyyeTlrcbB2Z8bBmdY"}
+    ],
+    note:"Service-specific permissions are also set in the IIS deck (inetpub, logs, scripts folders)."
+  },
+  {
+    name:"Windows Update",
+    key:"wuauserv · Update Catalog · GPO update settings",
+    items:[
+      {y:2026,t:"[WINDOWS] Windows Updates",id:"14QFCQe2NmzLuKKVT4kgK_N1cZUB1DwDgrO6hiMO5awE",v:1},
+      {y:2025,t:"Windows Updates 2025",id:"1HRskTVUHlgTzFOuRJt7Wgwrz452F1JbhOExFKBl8Nrc"},
+      {y:2024,t:"Windows Updates 2024",id:"108rMVsKAYljcWbR7iKJ4CKbDRiYszEBk7C8V7Bdnntw"}
+    ],
+    note:"2026 deck also covers: expanding disk before updating, checking the Update service isn't disabled, the Microsoft Update Catalog for failed KBs, and what to do when an update bricks the reboot."
+  },
+  {
+    name:"Scripting",
+    key:"PowerShell · Batch · service and policy automation",
+    items:[
+      {y:2026,t:"Windows - W4 Powershell Scripting (part 1)",id:"1whVsmfsnFHZHnIP1siaM-KhglNG2DFoq4FZNdLvS8xM"},
+      {y:2026,t:"[WINDOWS] Scripting II (and using AI for programming)",id:"1D_L-Y2sWsRdLFF1yAjoKUsnlv4pZyYnQsKLqJlURvHs"},
+      {y:2025,t:"Powershell Scripting (part 1)",id:"15M3pQAC-GbSr73jJBqfMMnjgxuWM3SvY68fOBaYf3Z8"},
+      {y:2025,t:"Scripting II",id:"1CgiyD5RxE7e-hx3WjPzGKuw3HQuhQx4Yum_GPDWEC24"},
+      {y:2024,t:"Scripting I",id:"18PKjPfutzqeEMOFeDMlIUQFuQVnC2I_D3HIh8bowTqc"},
+      {y:2024,t:"Scripting II",id:"10ygQeagQwfMARYH1kO9LTgEcheq39MMck5764s-QI_Q"}
+    ]
+  },
+  {
+    name:"Software removal",
+    key:"Revo Uninstaller · leftover keys and files",
+    items:[
+      {y:2026,t:"[WINDOWS] Revo Uninstaller 2026",id:"1BF7SmlU0ClLAVvqC9D2V9_fcPLgas2zk-7QF5uF4CAA"},
+      {y:2025,t:"Revo Uninstaller",id:"1nvrOshc8C-q5u11WzLOJXbH1f5fJuDszHx51Soq56oM"},
+      {y:2024,t:"Revo Uninstaller",id:"1OI1zJ71GhzXvNQV-UvN_wOSBE6rqT5s0nAGwy9_w7-w"}
+    ]
+  },
+  {
+    name:"Troubleshooting",
+    key:"broken images · unusual states · recovery",
+    items:[
+      {y:2024,t:"Troubleshooting",id:"1RdNF_3JNzjbo8qU6SQ6EtC5EpN6H2qgbkFqlvkw0i2I"}
+    ],
+    note:"Only one deck, from 2024, and it's tiny (about 6&nbsp;KB). Worth rebuilding if troubleshooting is on this season's plan."
+  }
+];
+
+const ROUNDS = [
+  {y:2026,label:"2026 season",items:[
+    {t:"Windows PR1 Solution",id:"1TyJd7nEudfAlLvb361MLDgkTc5C9clbBSz_Oq1o7D6g"},
+    {t:"Windows Tryouts 2026 Presentation",id:"1JH-hjo2xeb83XveZAHpgfMEsYGPuALa66QDdt4tTSt0"}
+  ]},
+  {y:2025,label:"2025 season",items:[
+    {t:"Windows Tryout 2025 Answer Key",id:"1_jOyzBR3H3ceg6FLQS_RYRAwX202kQuO_Q4Fst1dMzg"},
+    {t:"Windows Practice Round 1 Answer Key",id:"1aN2iA4Z41dwa51WFcT5irjQAHJmUObyTUkz_QWRDl9g"},
+    {t:"Windows PR3 25",id:"1O_AMjdp7WnzbZWMwpH_RI1CCfqFoT_OwS6VGOWK6RKM"},
+    {t:"Windows PR4",id:"1xWD99yYC9H3vSN7LB_r2vmCB0VdpHrpcYn3m7n2HXkM"},
+    {t:"Windows PR5",id:"10pSEA8xUcc_QikDgFMPf45IY4apxdizxkRPJuQDb3IY"},
+    {t:"Windows PR6",id:"1zRkeKhAe9XyL9B3-_p4M6dyuHbw8-ZDMq7gXraYsOk0"},
+    {t:"Windows PR7",id:"1QxGRDe3HXAIl_doNEY0NX0WQjIvkTjgcmuIc17y2qwI"},
+    {t:"Windows PR8 Review",id:"1P7bfnd4yo9KWoXuOTwo6G8iHDcSOE4ci21naOgTtGZM"},
+    {t:"Windows PR9",id:"1BO8vTmwh1XtGzOzwMEKz4n4A9FisSHjNHajLxYUeELA"},
+    {t:"Windows PR",id:"1iUcEzFRLJVKZ-0KZZ4oIpvTBsoa38WiTwC2ml8GonbE"},
+    {t:"Windows TR2",id:"1-k1TXwEk8RKbN1x8TYggMjsImIddY74wLdzx8sdJW5k"},
+    {t:"Windows TR3 2025",id:"1JdBW6MGN6HpJ1UIfYOIzp-ugEjn5S1uqEQCZoCq1oy4"},
+    {t:"Windows TR5",id:"1b5FersAW3sJ9_ypueVjgITQUeZBKR6UIHT4Ha1Lsa4Q"},
+    {t:"Windows TR6",id:"17veyVzd6pEIjNuDhCfNypw9j0WYRu3K9uu7F7am5wYM"},
+    {t:"Windows TR7 2025",id:"1eTQ8Imncxbekp27aMH2GJw3j1Cp6lOaFHhrB-jtmRsA"},
+    {t:"Windows TR8",id:"1N-UFLiCmALJ2ItuSJu1BlJy9cL2mmWRsYEvPu_Mk1i8"},
+    {t:"Windows TR10",id:"1m9Pb4MkjjFwEha2yYXWl38wzqtSHQbxHCfoNciw8NPg"},
+    {t:"Windows TR11",id:"1X4hrYZDG0sEdD1q8rb37KJffnoH9xW06Ac4IFGUj-5c"},
+    {t:"Windows TR12",id:"1rimIGDBcjsDuxZnUk3uau6_uUOtLPtRGAteF3HFthW8"},
+    {t:"FQ3",id:"1hv3GJlwEUYNGxXRxEva3vnwpv2HxLfzdD7w0M6-ztrc"},
+    {t:"Pre-ICC Windows Review 2025",id:"1L6Qo01IThNNPU6tKSHl3DV0AOiGMqJrnTjhLyKLaWTM"},
+    {t:"Windows ICC 2025 Debrief",id:"11G4d1QnsSeXbixMtxz3No3Yb-zAg5Sn7pqLKwpkLzpc"}
+  ]},
+  {y:2024,label:"2024 season",items:[
+    {t:"Windows Tryouts 2024 Answer Key",id:"1DRd6eOe7czj-yULxFW0XKEIKlylNT7tDMFDE--oIDAo"},
+    {t:"PR1 Windows",id:"1DjgIOy4taa0d-2LtJI4rZuymF3daWBQ475ZlBDbuNVY"},
+    {t:"PR2 WINDOWS",id:"1tD2imaqfdcKYp2y4bc99--ZNN4Fb1o2gbf38XuPGEeY"},
+    {t:"Windows PR3",id:"1mT0HSDwmYPVhGBDr7KUIs43Cq28pvS28Pupfp_bj1Lc"},
+    {t:"Windows PR4 2024",id:"1jF-vN8KosKGxj6Eloo7LSrDWNYCmi0r4kHMr6y7tmtw"},
+    {t:"Windows PR5",id:"16nyTHZmIswDKWkGbgdyEtRFBY5mNTb7mtBXbGKkIkz8"},
+    {t:"Windows PR6 Answer Key (doc)",id:"1LFNvTnO4FZLeuQLpCvAZpOV68smI32cixcSTSg-Ygfg",doc:1},
+    {t:"Windows TR1 24/25",id:"1OMGN8n5DAyzaNtUpuk7U-VPEnjr_e64RIpMS0RDETi0"},
+    {t:"Windows TR2 - CyberAegis Stardust",id:"1n-5qebdPV74T9bV4tnc-I256Xtkv2XI_dvgxANt7uvk"},
+    {t:"TR3 - Windows 24/25",id:"1Teoa6SvFPFHeyVDJXeS4g0gnQGSjWftzE2XdSmWI7MM"},
+    {t:"Windows TR5",id:"1Mx6kL-9Qng0qM7ylEhxZhjXTcmoaQ7zjcbQ9U8emEeY"},
+    {t:"Windows TR6",id:"1vjbvfk7ZupyYoPOoW0G1oFAVpu7v69CsANyjXjzxovg"},
+    {t:"Windows TR8",id:"115BcN_igNdAn_-AxptF9dJod2HpxqSuN_UQJZYgEcT0"},
+    {t:"Windows TR9 24/25",id:"1mxuUFa_vO1FXwbFsA4rXlKMSYIm5dCu31oZIsLloO0Y"},
+    {t:"Windows TR11",id:"1kHHPYmajMFZVgNMAKK-D7GXwjaC4DDt1ybiJ1sUyfOQ"},
+    {t:"Windows TR12",id:"1ZcsaJG7BqBJlgkNdZw4khdZSwgwKI6JWXAOwlZmBLPQ"},
+    {t:"Windows TR13 Answer Key (doc)",id:"1qHP49uH567JeBtkARc6O3ZTCeHAbARxH1Okp63QPoGE",doc:1},
+    {t:"Windows Review",id:"1tTTo0hIPwFIVsUGZ0g0bp9yLaLtd6fWOEPpsLHCQDZw"}
+  ]}
+];
+
+const YEARS = [2026,2025,2024];
+const active = new Set(YEARS);
+
+function url(i){
+  if(i.file) return "https://drive.google.com/file/d/"+i.id+"/view";
+  if(i.doc)  return "https://docs.google.com/document/d/"+i.id+"/edit";
+  return "https://docs.google.com/presentation/d/"+i.id+"/edit";
+}
+const strip = s => s.replace(/&[a-z]+;/g," ");
+
+function renderGrid(){
+  const q = document.getElementById("q").value.trim().toLowerCase();
+  const grid = document.getElementById("grid");
+  grid.innerHTML = "";
+  let shown = 0;
+
+  D.forEach(g=>{
+    const items = g.items.filter(i=>active.has(i.y));
+    if(!items.length) return;
+    const hay = strip(g.name+" "+g.key+" "+(g.note||"")+" "+g.items.map(i=>i.t).join(" ")).toLowerCase();
+    if(q && !hay.includes(q)) return;
+    shown++;
+
+    const card = document.createElement("article");
+    card.className = "card";
+
+    const cells = YEARS.map(y=>{
+      const on = g.items.some(i=>i.y===y);
+      return `<div class="cell ${on?"has":"none"}">${y}${on?"":" —"}</div>`;
+    }).join("");
+
+    const rows = items.map(i=>`
+      <div class="row">
+        <span class="tag t${String(i.y).slice(2)}">${i.y}</span>
+        <span><a href="${url(i)}" target="_blank" rel="noopener">${i.t}</a>${i.v?'<span class="chk">read</span>':""}</span>
+      </div>`).join("");
+
+    const missing = YEARS.filter(y=>!g.items.some(i=>i.y===y));
+
+    card.innerHTML = `
+      <div class="card-top">
+        <h3>${g.name}</h3>
+        <div class="key">${g.key}</div>
+      </div>
+      <div class="strip">${cells}</div>
+      <div class="card-body">
+        ${rows}
+        ${missing.length?`<div class="missing">no deck: ${missing.join(", ")}</div>`:""}
+        ${g.note?`<p class="note">${g.note}</p>`:""}
+      </div>`;
+    grid.appendChild(card);
+  });
+
+  document.getElementById("empty").style.display = shown?"none":"block";
+}
+
+function renderRounds(){
+  const q = document.getElementById("q").value.trim().toLowerCase();
+  const wrap = document.getElementById("rounds");
+  wrap.innerHTML = "";
+  ROUNDS.forEach(b=>{
+    if(!active.has(b.y)) return;
+    const items = b.items.filter(i=>!q || i.t.toLowerCase().includes(q));
+    if(!items.length) return;
+    const d = document.createElement("details");
+    d.className = "rounds";
+    if(q) d.open = true;
+    d.innerHTML = `<summary>${b.label}<span class="cnt">${items.length} decks</span></summary>
+      <div class="round-list">${items.map(i=>`<a href="${url(i)}" target="_blank" rel="noopener">${i.t}</a>`).join("")}</div>`;
+    wrap.appendChild(d);
+  });
+}
+
+function render(){ renderGrid(); renderRounds(); }
+
+document.getElementById("q").addEventListener("input", render);
+document.querySelectorAll(".yr").forEach(b=>{
+  b.addEventListener("click", ()=>{
+    const y = +b.dataset.yr;
+    if(active.has(y) && active.size>1){ active.delete(y); b.setAttribute("aria-pressed","false"); }
+    else { active.add(y); b.setAttribute("aria-pressed","true"); }
+    render();
+  });
+});
+
+render();
+</script>
+</body>
+</html>
