@@ -198,19 +198,103 @@ echo "[+] SMB encryption required."
 echo
 echo "[*] Checking existing shares for guest access..."
 
-sed -i -E \
-'s/^([[:space:]]*guest[[:space:]]+ok[[:space:]]*=[[:space:]]*)(yes|true|1)[[:space:]]*$/\1no/I' \
-"$CONF"
+# First, identify shares with guest access enabled
+SHARES_WITH_GUEST="$(
+    awk '
+    /^\s*\[[^\]]+\]/ {
+        share=$0
+        next
+    }
+    /^\s*(guest\s+ok|public|only\s+guest)\s*=\s*(yes|true|1)\s*$/i {
+        if (share != "") print share
+        share=""
+    }
+    ' "$CONF" 2>/dev/null | sort -u || true
+)"
 
-sed -i -E \
-'s/^([[:space:]]*public[[:space:]]*=[[:space:]]*)(yes|true|1)[[:space:]]*$/\1no/I' \
-"$CONF"
+if [[ -n "$SHARES_WITH_GUEST" ]]; then
+    echo "[!] Found shares with guest access enabled:"
+    echo "$SHARES_WITH_GUEST"
+    echo
+    echo "=========================================================="
+    echo "                   SHARE REMOVAL WARNING"
+    echo "=========================================================="
+    echo
+    echo "[!] The following shares have guest access and will be"
+    echo "[!] COMPLETELY REMOVED from the configuration:"
+    echo
+    echo "$SHARES_WITH_GUEST"
+    echo
+    echo "[!] This action CANNOT be easily undone without"
+    echo "[!] restoring from the backup:"
+    echo "    $BACKUP"
+    echo
+    echo "=========================================================="
+    echo
+    read -p "Do you want to REMOVE these shares? (yes/no): " REMOVE_SHARES_CONFIRM
 
-sed -i -E \
-'s/^([[:space:]]*only[[:space:]]+guest[[:space:]]*=[[:space:]]*)(yes|true|1)[[:space:]]*$/\1no/I' \
-"$CONF"
+    if [[ "$REMOVE_SHARES_CONFIRM" == "yes" ]]; then
+        echo
+        echo "[*] Removing unauthorized guest/public shares..."
 
-echo "[+] Guest/public share access disabled."
+        # Create a temporary file to rebuild config without guest shares
+        TEMP_CONF="$(mktemp)"
+        cp "$CONF" "$TEMP_CONF"
+
+        # Remove share sections with guest access
+        # This sed command removes the entire share block if it contains guest_ok=yes
+        sed -i -E '
+            /^\s*\[/ {
+                :loop
+                N
+                /^\s*\[.*\]\s*$/!b loop
+                # Now we have a complete share block
+                /guest\s+ok\s*=\s*(yes|true|1)/Ii d
+                /public\s*=\s*(yes|true|1)/Ii d
+                /only\s+guest\s*=\s*(yes|true|1)/Ii d
+            }
+        ' "$TEMP_CONF"
+
+        # Backup just in case
+        cp "$TEMP_CONF" "${CONF}.removed-shares.$(date +%Y%m%d-%H%M%S)"
+
+        # Apply the changes
+        cp "$TEMP_CONF" "$CONF"
+        rm -f "$TEMP_CONF"
+
+        echo "[+] Guest/public shares have been removed from config."
+        echo "[+] Backup of config with removed shares:"
+        echo "    ${CONF}.removed-shares.$(date +%Y%m%d-%H%M%S)"
+
+    elif [[ "$REMOVE_SHARES_CONFIRM" == "no" ]]; then
+        echo
+        echo "[*] Share removal skipped - only disabling guest access instead..."
+        echo
+
+        # Disable guest access without removing shares
+        sed -i -E \
+        's/^([[:space:]]*guest[[:space:]]+ok[[:space:]]*=[[:space:]]*)(yes|true|1)[[:space:]]*$/\1no/I' \
+        "$CONF"
+
+        sed -i -E \
+        's/^([[:space:]]*public[[:space:]]*=[[:space:]]*)(yes|true|1)[[:space:]]*$/\1no/I' \
+        "$CONF"
+
+        sed -i -E \
+        's/^([[:space:]]*only[[:space:]]+guest[[:space:]]*=[[:space:]]*)(yes|true|1)[[:space:]]*$/\1no/I' \
+        "$CONF"
+
+        echo "[+] Guest/public share access disabled (shares kept in config)."
+
+    else
+        echo
+        echo "[!] Invalid input. Aborting share changes."
+        exit 1
+    fi
+
+else
+    echo "[+] No shares with guest access found - nothing to remove."
+fi
 
 # ==========================================================
 # SECURE /srv/samba

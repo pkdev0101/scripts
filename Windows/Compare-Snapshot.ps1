@@ -194,6 +194,108 @@ elseif ($Library) {
 else { throw "Specify -Library, -Clean, or -HeuristicsOnly." }
 
 # ===========================================================================
+# RISK SCORING ENGINE
+# ===========================================================================
+function Get-FileRiskScore {
+    param([object]$FileRow, [string]$ChangeType = 'ADDED')
+    $score = 0
+    $path = $FileRow.Path
+    $type = $FileRow.Type
+
+    # Change type severity
+    if     ($ChangeType -eq 'ADDED')      { $score += 15 }
+    elseif ($ChangeType -eq 'MODIFIED')  { $score += 8  }
+    elseif ($ChangeType -eq 'REMOVED')   { $score -= 5  }
+
+    # File type severity
+    $ext = [IO.Path]::GetExtension($path).ToLowerInvariant()
+    if     ($ext -in @('.exe','.sys','.scr'))       { $score += 25 }  # kernel/direct exec
+    elseif ($ext -in @('.dll','.ocx','.cpl','.drv')) { $score += 20 }  # loadable modules
+    elseif ($ext -in @('.ps1','.bat','.cmd','.vbs','.js','.hta')) { $score += 18 }  # scripts
+    elseif ($ext -in @('.jar','.py'))               { $score += 12 }  # other exec
+    elseif ($type -eq 'D')                          { $score += 3  }  # directory
+
+    # Path location risk
+    if     ($path -match '(?i)\\System32\\|\\SysWOW64\\|\\Drivers\\') { $score += 20 }
+    elseif ($path -match '(?i)\\Windows\\(?!System|Help|IME)')       { $score += 15 }
+    elseif ($path -match '(?i)\\Temp\\|\\AppData\\Roaming\\|\\AppData\\Local\\Temp') { $score += 12 }
+    elseif ($path -match '(?i)\\Users\\[^\\]+\\(?!AppData|Desktop|Documents|Downloads)') { $score += 10 }
+    elseif ($path -match '(?i)\\ProgramFiles\\[^\\]*\\|\\Program Files')  { $score -= 5 }
+
+    # Signature status
+    if     ($FileRow.Signed -eq 'Invalid' -or $FileRow.SignedSus -eq 'Invalid') { $score += 15 }
+    elseif ($FileRow.Signed -eq 'Valid'   -or $FileRow.SignedSus -eq 'Valid')   { $score -= 10 }
+    elseif ([string]::IsNullOrEmpty($FileRow.Signed) -and $ext -match '\.exe$|\.dll$|\.sys$') { $score += 12 }
+
+    # Attributes
+    if ($FileRow.Attr -match 'Hidden') { $score += 18 }
+    if ($FileRow.Attr -match 'System') { $score += 8  }
+
+    # Recency (added/modified very recently = higher risk)
+    if ($FileRow.Written) {
+        $written = [datetime]::Parse($FileRow.Written)
+        $daysSince = (Get-Date).ToUniversalTime() - $written
+        if ($daysSince.TotalDays -lt 1)  { $score += 15 }
+        elseif ($daysSince.TotalDays -lt 7)  { $score += 8  }
+        elseif ($daysSince.TotalDays -lt 30) { $score += 3  }
+    }
+
+    # LowSignal paths (patch noise) reduce score
+    if ($FileRow.LowSignal -eq $true -or $FileRow.LowSignal -eq 'True') { $score -= 25 }
+
+    return [Math]::Max(0, [Math]::Min(100, $score))
+}
+
+function Get-RegistryRiskScore {
+    param([object]$RegRow)
+    $score = 0
+    $key = $RegRow.Key
+    $detail = $RegRow.Detail
+
+    # Change type
+    if     ($RegRow.Change -eq 'ADDED')      { $score += 20 }
+    elseif ($RegRow.Change -eq 'MODIFIED')  { $score += 12 }
+    elseif ($RegRow.Change -eq 'REMOVED')   { $score -= 5  }
+
+    # Key location (persistence paths)
+    if     ($key -match 'Run$|RunOnce$|Winlogon\\')    { $score += 25 }
+    elseif ($key -match 'ImageExecutionOptions\\')     { $score += 20 }
+    elseif ($key -match 'CurrentVersion\\Policies\\')  { $score += 12 }
+    elseif ($key -match 'Services\\')                  { $score += 18 }
+
+    # Suspicious values in detail
+    if     ($detail -match '\\Temp\\|\\AppData\\')     { $score += 15 }
+    elseif ($detail -match 'cmd\.exe|powershell|mshta|wscript|regsvr32|rundll32|certutil') { $score += 20 }
+    elseif ($detail -match '-enc|-Enc|-encoded')       { $score += 15 }
+
+    return [Math]::Max(0, [Math]::Min(100, $score))
+}
+
+function Get-ServiceRiskScore {
+    param([object]$SvcRow)
+    $score = 0
+    $name = $SvcRow.Key
+    $detail = $SvcRow.Detail
+
+    if ($SvcRow.Change -eq 'ADDED') { $score += 25 }
+    else { $score += 10 }
+
+    if ($detail -match '\\Temp\\|\\AppData\\|\\Users\\') { $score += 20 }
+    if ($detail -match 'cmd\.exe|powershell|wscript')    { $score += 20 }
+    if ($name -match '(?i)root|system|admin|kernel')     { $score += 15 }
+
+    return [Math]::Max(0, [Math]::Min(100, $score))
+}
+
+function Get-RiskLevel {
+    param([int]$Score)
+    if     ($Score -ge 80) { return 'CRITICAL' }
+    elseif ($Score -ge 60) { return 'HIGH' }
+    elseif ($Score -ge 40) { return 'MEDIUM' }
+    else { return 'LOW' }
+}
+
+# ===========================================================================
 # OUTPUT HELPERS
 # ===========================================================================
 $reportsDir = Join-Path $OutDir 'reports'
@@ -514,9 +616,10 @@ if (-not $HeuristicsOnly) {
             if (Is-SignedClear $p $r.Signed) { $sigCleared++; continue }
             $isLow = [bool]($p -match $LowSignal) -or (Is-PatchNoise $p '')
             if ($isLow) { $patchCleared++ }
+            $risk = Get-FileRiskScore $r 'ADDED'
             $row = [pscustomobject]@{
                 Path=$p; Type=$r.Type; Size=$r.Size; Created=$r.Created; Written=$r.Written
-                Attr=$r.Attr; Sha256=$r.Sha256; Signed=$r.Signed; LowSignal=$isLow
+                Attr=$r.Attr; Sha256=$r.Sha256; Signed=$r.Signed; LowSignal=$isLow; RiskScore=$risk; RiskLevel=(Get-RiskLevel $risk)
             }
             $added.Add($row)
             if (-not $isLow) { $addHi.Add($row) }
@@ -536,6 +639,7 @@ if (-not $HeuristicsOnly) {
         if ($d.Count) {
             $isLow = Is-PatchNoise $p $b.Sha256
             if ($isLow) { $patchCleared++ }
+            $risk = Get-FileRiskScore $b 'MODIFIED'
             $row = [pscustomobject]@{
                 Path=$p; Delta=($d-join',')
                 SizeClean=$a.Size; SizeSus=$b.Size
@@ -543,7 +647,7 @@ if (-not $HeuristicsOnly) {
                 AttrClean=$a.Attr; AttrSus=$b.Attr
                 HashClean=$a.Sha256; HashSus=$b.Sha256
                 SignedClean=$a.Signed; SignedSus=$b.Signed
-                LowSignal=$isLow
+                LowSignal=$isLow; RiskScore=$risk; RiskLevel=(Get-RiskLevel $risk)
             }
             $changed.Add($row)
             if (-not $isLow) { $chgHi.Add($row) }
@@ -557,7 +661,8 @@ if (-not $HeuristicsOnly) {
         # Keep removals even if the baseline copy was signed - a signed file being
         # deleted can indicate defence evasion (e.g. SgrmLpac.exe being removed)
         $isLow = [bool]($p -match $LowSignal)
-        $removed.Add([pscustomobject]@{Path=$p;Type=$r.Type;Size=$r.Size;LowSignal=$isLow})
+        $risk = Get-FileRiskScore $r 'REMOVED'
+        $removed.Add([pscustomobject]@{Path=$p;Type=$r.Type;Size=$r.Size;LowSignal=$isLow;RiskScore=$risk;RiskLevel=(Get-RiskLevel $risk)})
     }
 
     Say ("  Signature filter skipped : {0:n0} validly-signed files" -f $sigCleared) $(if($sigCleared -gt 0){'Green'}else{'Gray'})
@@ -565,9 +670,9 @@ if (-not $HeuristicsOnly) {
         Say ("  Patch-drift filter suppressed {0:n0} low-signal rows ({1} path filter, catroot L2, exe-focus L3)" -f $patchCleared, $(if($CatrootHashes){"+ $($CatrootHashes.Count) catalog hashes"}else{"only"})) 'Yellow'
     }
 
-    $added   | Sort-Object LowSignal,Path | Export-Csv (Join-Path $OutDir 'files_added.csv')   -NoTypeInformation -Encoding UTF8
-    $removed | Sort-Object LowSignal,Path | Export-Csv (Join-Path $OutDir 'files_removed.csv') -NoTypeInformation -Encoding UTF8
-    $changed | Sort-Object LowSignal,Path | Export-Csv (Join-Path $OutDir 'files_changed.csv') -NoTypeInformation -Encoding UTF8
+    $added   | Sort-Object @{e={$_.LowSignal};Descending=$true}, @{e={$_.RiskScore};Descending=$true} | Export-Csv (Join-Path $OutDir 'files_added.csv')   -NoTypeInformation -Encoding UTF8
+    $removed | Sort-Object @{e={$_.LowSignal};Descending=$true}, @{e={$_.RiskScore};Descending=$true} | Export-Csv (Join-Path $OutDir 'files_removed.csv') -NoTypeInformation -Encoding UTF8
+    $changed | Sort-Object @{e={$_.LowSignal};Descending=$true}, @{e={$_.RiskScore};Descending=$true} | Export-Csv (Join-Path $OutDir 'files_changed.csv') -NoTypeInformation -Encoding UTF8
 
     $svc  = Diff-Csv 'services.csv'     @('Name')                     'services_diff.csv'
     $sdll = Diff-Csv 'servicedlls.csv'  @('Service')                  'servicedlls_diff.csv'
@@ -579,6 +684,14 @@ if (-not $HeuristicsOnly) {
     $lsn  = Diff-Csv 'listeners.csv'    @('LocalPort','LocalAddress') 'listeners_diff.csv'
     $shr  = Diff-Csv 'shares.csv'       @('Name')                     'shares_diff.csv'
     $null = Diff-Csv 'firewall.csv'     @('Name')                     'firewall_diff.csv'
+
+    # Add risk scores to registry-based findings
+    $svc  | ForEach-Object { $_ | Add-Member -NotePropertyName RiskScore -NotePropertyValue (Get-ServiceRiskScore $_) -Force; $_ | Add-Member -NotePropertyName RiskLevel -NotePropertyValue (Get-RiskLevel $_.RiskScore) -Force }
+    $sdll | ForEach-Object { $_ | Add-Member -NotePropertyName RiskScore -NotePropertyValue (Get-RegistryRiskScore $_) -Force; $_ | Add-Member -NotePropertyName RiskLevel -NotePropertyValue (Get-RiskLevel $_.RiskScore) -Force }
+    $drv  | ForEach-Object { $_ | Add-Member -NotePropertyName RiskScore -NotePropertyValue (Get-ServiceRiskScore $_) -Force; $_ | Add-Member -NotePropertyName RiskLevel -NotePropertyValue (Get-RiskLevel $_.RiskScore) -Force }
+    $tsk  | ForEach-Object { $_ | Add-Member -NotePropertyName RiskScore -NotePropertyValue (Get-RegistryRiskScore $_) -Force; $_ | Add-Member -NotePropertyName RiskLevel -NotePropertyValue (Get-RiskLevel $_.RiskScore) -Force }
+    $aut  | ForEach-Object { $_ | Add-Member -NotePropertyName RiskScore -NotePropertyValue (Get-RegistryRiskScore $_) -Force; $_ | Add-Member -NotePropertyName RiskLevel -NotePropertyValue (Get-RiskLevel $_.RiskScore) -Force }
+    $lsn  | ForEach-Object { $_ | Add-Member -NotePropertyName RiskScore -NotePropertyValue (Get-ServiceRiskScore $_) -Force; $_ | Add-Member -NotePropertyName RiskLevel -NotePropertyValue (Get-RiskLevel $_.RiskScore) -Force }
 }
 
 # ===========================================================================
@@ -692,11 +805,11 @@ if (-not $HeuristicsOnly) {
     })
 
     Write-Report 'files-added-executables-unsigned' 'Added Executables - Unsigned or Unknown Signature (HIGH PRIORITY)' `
-        $addedExeUnsigned `
+        @($addedExeUnsigned | Sort-Object @{e={$_.RiskScore};Descending=$true}) `
         'read first - unsigned files are the primary indicator of planted code' `
         { param($x)
             $sigLine = if ($x.Signed) { $x.Signed } else { '(signature not collected - rerun with -Hash)' }
-            "$($x.Path)`n  Size   : $($x.Size) bytes`n  Created: $($x.Created)`n  Written: $($x.Written)`n  Attr   : $($x.Attr)`n  Signed : $sigLine`n  SHA256 : $(if($x.Sha256){$x.Sha256}else{'(not hashed)'})"
+            "[$($x.RiskLevel):$($x.RiskScore)] $($x.Path)`n  Size   : $($x.Size) bytes`n  Created: $($x.Created)`n  Written: $($x.Written)`n  Attr   : $($x.Attr)`n  Signed : $sigLine`n  SHA256 : $(if($x.Sha256){$x.Sha256}else{'(not hashed)'})"
         }
 
     Write-Report 'files-added-executables-signed' 'Added Executables - Valid Authenticode Signature (lower priority)' `
@@ -732,10 +845,10 @@ if (-not $HeuristicsOnly) {
         { param($x) "$($x.Path)`n  Size: $($x.Size) bytes  Attr: $($x.Attr)  Written: $($x.Written)" }
 
     Write-Report 'files-modified-content' 'Modified Files - Content Changed (SIZE or HASH)' `
-        @($chgHi | Where-Object { $_.Delta -match 'HASH|SIZE' }) `
+        @($chgHi | Where-Object { $_.Delta -match 'HASH|SIZE' } | Sort-Object @{e={$_.RiskScore};Descending=$true}) `
         'replaced-in-place binaries' `
         { param($x)
-            "$($x.Path)`n  Delta    : $($x.Delta)`n  Size     : $($x.SizeClean) -> $($x.SizeSus)`n  HashClean: $($x.HashClean)`n  HashSus  : $($x.HashSus)"
+            "[$($x.RiskLevel):$($x.RiskScore)] $($x.Path)`n  Delta    : $($x.Delta)`n  Size     : $($x.SizeClean) -> $($x.SizeSus)`n  HashClean: $($x.HashClean)`n  HashSus  : $($x.HashSus)"
         }
 
     Write-Report 'files-modified-meta' 'Modified Files - Metadata Only (ATTR or MTIME)' `
@@ -847,6 +960,171 @@ $masterLines.Add("Completed in $([int]$sw.Elapsed.TotalSeconds)s")
 $masterLines.Add("Raw CSVs   : $OutDir")
 $masterLines.Add("Reports    : $reportsDir")
 $masterLines | Out-File (Join-Path $OutDir 'REPORT.txt') -Encoding UTF8
+
+# ===========================================================================
+# INTEGRATED QUICK-SCAN FOR IMMEDIATE TRIAGE
+# ===========================================================================
+
+Write-Host ""
+Write-Host "=== QUICK-SCAN: TOP FINDINGS ===" -ForegroundColor Cyan
+
+$quickScanDir = Join-Path $OutDir 'quick-scan'
+$null = New-Item -ItemType Directory -Force -Path $quickScanDir
+
+$allFindings = New-Object System.Collections.Generic.List[object]
+
+# Scan all CSVs for HIGH+ risk findings
+$csvFiles = @(
+    'files_added.csv'
+    'files_changed.csv'
+    'files_removed.csv'
+    'services_diff.csv'
+    'drivers_diff.csv'
+    'tasks_diff.csv'
+    'autoruns_diff.csv'
+    'listeners_diff.csv'
+)
+
+foreach ($csvFile in $csvFiles) {
+    $csvPath = Join-Path $OutDir $csvFile
+    if (-not (Test-Path $csvPath)) { continue }
+
+    $rows = Microsoft.PowerShell.Utility\Import-Csv $csvPath -ErrorAction SilentlyContinue
+    if (-not $rows) { continue }
+
+    foreach ($row in $rows) {
+        # Extract risk score
+        $score = 50
+        if ($row.RiskScore) {
+            $null = [int]::TryParse($row.RiskScore, [ref]$score)
+        }
+
+        # Only keep HIGH (60+) and CRITICAL (80+)
+        if ($score -ge 60) {
+            $display = if ($row.Path) { $row.Path } `
+                      elseif ($row.Key) { $row.Key } `
+                      elseif ($row.Item) { $row.Item } `
+                      else { ($row | ConvertTo-Json -Compress).Substring(0, 80) }
+
+            $level = if ($score -ge 80) { 'CRITICAL' } else { 'HIGH' }
+
+            $allFindings.Add([pscustomobject]@{
+                Score = $score
+                Level = $level
+                Type = $csvFile -replace '\.csv$'
+                Item = $display
+                Row = $row
+            })
+        }
+    }
+}
+
+if ($allFindings.Count -gt 0) {
+    # Sort by score (highest first)
+    $sorted = $allFindings | Sort-Object @{e={$_.Score};Descending=$true}
+
+    # Show top 10 on console
+    $consoleCount = [Math]::Min(10, $sorted.Count)
+    Write-Host ""
+    Write-Host "Found $($sorted.Count) HIGH+ risk findings. Top $consoleCount:" -ForegroundColor Yellow
+    Write-Host ""
+
+    for ($i = 0; $i -lt $consoleCount; $i++) {
+        $f = $sorted[$i]
+        $color = if ($f.Level -eq 'CRITICAL') { 'Red' } else { 'Yellow' }
+        Write-Host "$($i+1). [$($f.Level):$($f.Score)] $($f.Type)" -ForegroundColor $color
+        Write-Host "   $($f.Item.Substring(0, [Math]::Min(100, $f.Item.Length)))"
+    }
+
+    if ($sorted.Count -gt $consoleCount) {
+        Write-Host ""
+        Write-Host "... and $($sorted.Count - $consoleCount) more findings." -ForegroundColor Gray
+    }
+
+    # Generate TOP-FINDINGS.txt
+    $topFile = Join-Path $quickScanDir 'TOP-FINDINGS.txt'
+    $lines = New-Object System.Collections.Generic.List[string]
+    $lines.Add("=" * 90)
+    $lines.Add(" TOP CRITICAL FINDINGS - REVIEW IMMEDIATELY")
+    $lines.Add(" Generated: $(Get-Date -Format 'u')")
+    $lines.Add(" Total: $($sorted.Count) findings")
+    $lines.Add("=" * 90)
+    $lines.Add("")
+
+    $topCount = [Math]::Min(20, $sorted.Count)
+    for ($i = 0; $i -lt $topCount; $i++) {
+        $f = $sorted[$i]
+        $lines.Add("")
+        $lines.Add(" $($i+1). [$($f.Level) : $($f.Score)] $($f.Type)")
+        $lines.Add("    $($f.Item)")
+    }
+
+    if ($sorted.Count -gt 20) {
+        $lines.Add("")
+        $lines.Add(" ... and $($sorted.Count - 20) more findings.")
+        $lines.Add(" See quick-scan/*.csv files for complete list.")
+    }
+
+    $lines | Out-File $topFile -Encoding UTF8
+
+    # Generate RISK-SUMMARY.txt
+    $summaryFile = Join-Path $quickScanDir 'RISK-SUMMARY.txt'
+    $critCount = @($sorted | Where-Object { $_.Level -eq 'CRITICAL' }).Count
+    $highCount = @($sorted | Where-Object { $_.Level -eq 'HIGH' }).Count
+
+    $sumLines = @(
+        "=" * 72
+        " QUICK-SCAN RISK SUMMARY"
+        " Generated: $(Get-Date -Format 'u')"
+        "=" * 72
+        ""
+        " CRITICAL  : $critCount findings (score 80+)"
+        " HIGH      : $highCount findings (score 60-79)"
+        " TOTAL     : $($sorted.Count) findings"
+        ""
+        "BREAKDOWN BY CATEGORY:"
+        ""
+    )
+
+    foreach ($type in ($sorted.Type | Sort-Object -Unique)) {
+        $count = @($sorted | Where-Object Type -eq $type).Count
+        $sumLines += "  $type : $count"
+    }
+
+    $sumLines += ""
+    $sumLines += "NEXT STEPS:"
+    $sumLines += "1. Review TOP-FINDINGS.txt (this directory)"
+    $sumLines += "2. Check /reports/ for detailed analysis"
+    $sumLines += "3. Use /quick-scan/*.csv for drill-down"
+
+    $sumLines | Out-File $summaryFile -Encoding UTF8
+
+    # Create filtered CSVs (CRITICAL only)
+    foreach ($level in @('CRITICAL', 'HIGH')) {
+        $filtered = $sorted | Where-Object { $_.Level -eq $level }
+        if ($filtered.Count -eq 0) { continue }
+
+        foreach ($type in ($filtered.Type | Sort-Object -Unique)) {
+            $typeRows = @($filtered | Where-Object Type -eq $type | Select-Object -ExpandProperty Row)
+            if ($typeRows.Count -eq 0) { continue }
+
+            $outFile = Join-Path $quickScanDir "$type.$level.csv"
+            $typeRows | Microsoft.PowerShell.Utility\Export-Csv $outFile -NoTypeInformation -Encoding UTF8 -Force
+        }
+    }
+
+    Write-Host ""
+    Write-Host "[+] TOP-FINDINGS.txt" -ForegroundColor Green
+    Write-Host "    $topFile" -ForegroundColor Cyan
+    Write-Host "[+] RISK-SUMMARY.txt" -ForegroundColor Green
+    Write-Host "    $summaryFile" -ForegroundColor Cyan
+    Write-Host "[+] Filtered CSVs (CRITICAL/HIGH only)" -ForegroundColor Green
+    Write-Host "    $quickScanDir\*.CRITICAL.csv" -ForegroundColor Cyan
+    Write-Host "    $quickScanDir\*.HIGH.csv" -ForegroundColor Cyan
+} else {
+    Write-Host ""
+    Write-Host "[+] No HIGH+ risk findings detected" -ForegroundColor Green
+}
 
 # ===========================================================================
 # CONSOLE SUMMARY
