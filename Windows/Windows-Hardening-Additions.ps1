@@ -50,6 +50,7 @@ $servicesToDisable = @(
     "Spooler",          # Print Spooler - PrintNightmare and related CVEs
     "Fax",
     "TlntSvr",          # legacy Telnet server
+    "tcpsvcs",          # Simple TCP/IP Services - legacy Echo/Discard/Chargen, DoS/amplification vector
     "SNMP",
     "Browser",          # Computer Browser - legacy NetBIOS browsing
     "RemoteAccess",     # Routing and Remote Access (RRAS), unless this host is a VPN/router
