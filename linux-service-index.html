@@ -1,0 +1,539 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Linux Deck Index — by service</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --paper:#EDF1F5;
+    --ink:#0E1B2E;
+    --ink-2:#4A5B71;
+    --card:#FFFFFF;
+    --line:#CBD6E2;
+    --accent:#0F6E63;
+    --amber:#8A5100;
+    --ok:#14724A;
+    --gap:#A02334;
+    --display:"Space Grotesk",system-ui,sans-serif;
+    --body:"IBM Plex Sans",system-ui,sans-serif;
+    --mono:"IBM Plex Mono",ui-monospace,Menlo,monospace;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{background:var(--paper);color:var(--ink);font-family:var(--body);font-size:15px;line-height:1.5;-webkit-font-smoothing:antialiased}
+  a{color:inherit}
+
+  .masthead{border-bottom:2px solid var(--ink);background:var(--paper);padding:28px 20px 0}
+  .masthead-inner{max-width:1180px;margin:0 auto}
+  .eyebrow{font-family:var(--mono);font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--ink-2);margin:0 0 6px}
+  h1{font-family:var(--display);font-weight:700;font-size:clamp(28px,4.4vw,44px);letter-spacing:-.02em;line-height:1.05;margin:0 0 10px}
+  .standfirst{max-width:62ch;color:var(--ink-2);margin:0 0 22px;font-size:15px}
+  .standfirst strong{color:var(--ink);font-weight:600}
+
+  .controls{display:flex;flex-wrap:wrap;gap:12px;align-items:center;padding-bottom:18px}
+  .search{flex:1 1 280px;display:flex;align-items:center;gap:8px;background:var(--card);border:1px solid var(--line);border-radius:2px;padding:0 12px}
+  .search span{font-family:var(--mono);font-size:12px;color:var(--ink-2)}
+  .search input{flex:1;border:0;outline:0;background:transparent;font-family:var(--body);font-size:15px;color:var(--ink);padding:11px 0}
+  .search input::placeholder{color:#93A2B5}
+  .search:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px rgba(15,110,99,.16)}
+
+  .years{display:flex;gap:6px}
+  .yr{font-family:var(--mono);font-size:12px;letter-spacing:.04em;padding:10px 14px;border:1px solid var(--line);background:var(--card);border-radius:2px;cursor:pointer;color:var(--ink-2)}
+  .yr[aria-pressed="true"]{background:var(--ink);border-color:var(--ink);color:#fff}
+  .yr:focus-visible,.search input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+  main{max-width:1180px;margin:0 auto;padding:26px 20px 80px}
+  .sect-head{display:flex;align-items:baseline;gap:12px;margin:34px 0 14px;padding-bottom:8px;border-bottom:1px solid var(--line)}
+  .sect-head:first-child{margin-top:0}
+  .sect-head h2{font-family:var(--display);font-size:19px;font-weight:700;letter-spacing:-.01em;margin:0}
+  .sect-head p{margin:0;color:var(--ink-2);font-size:13px}
+
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:14px}
+
+  .card{background:var(--card);border:1px solid var(--line);border-radius:2px;display:flex;flex-direction:column}
+  .card-top{padding:14px 16px 12px;border-bottom:1px solid var(--line)}
+  .card h3{font-family:var(--display);font-size:17px;font-weight:700;letter-spacing:-.01em;margin:0 0 6px}
+  .key{font-family:var(--mono);font-size:11.5px;color:var(--ink-2);word-break:break-word;line-height:1.45}
+
+  .strip{display:flex;border-bottom:1px solid var(--line)}
+  .cell{flex:1;padding:7px 6px;text-align:center;font-family:var(--mono);font-size:10.5px;letter-spacing:.06em;border-right:1px solid var(--line);color:var(--ink-2)}
+  .cell:last-child{border-right:0}
+  .cell.has{background:#E1EFED;color:var(--accent);font-weight:500}
+  .cell.none{background:#FBECEE;color:var(--gap)}
+
+  .card-body{padding:6px 16px 14px}
+  .row{display:flex;gap:9px;align-items:flex-start;padding:7px 0;border-bottom:1px dotted var(--line)}
+  .row:last-child{border-bottom:0}
+  .tag{flex:0 0 auto;font-family:var(--mono);font-size:10px;letter-spacing:.05em;padding:2px 5px;border-radius:2px;margin-top:2px;border:1px solid}
+  .t26{color:var(--accent);border-color:#A8CFC9;background:#ECF5F4}
+  .t25{color:var(--amber);border-color:#E2C89A;background:#FBF4E8}
+  .t24{color:var(--ink-2);border-color:var(--line);background:#F3F6F9}
+  .row a{font-size:13.5px;text-decoration:none;border-bottom:1px solid transparent;line-height:1.4}
+  .row a:hover,.row a:focus-visible{border-bottom-color:var(--accent);color:var(--accent)}
+  .kind{font-family:var(--mono);font-size:10px;color:var(--ink-2);border:1px solid var(--line);background:#F3F6F9;border-radius:2px;padding:1px 4px;margin-left:6px;white-space:nowrap}
+  .chk{font-family:var(--mono);font-size:10px;color:var(--ok);border:1px solid #A9D3C0;background:#E9F5EF;border-radius:2px;padding:1px 4px;margin-left:6px;white-space:nowrap}
+  .note{margin:8px 0 0;font-size:12.5px;color:var(--ink-2);padding:8px 10px;background:#F4F7FA;border-left:2px solid var(--line)}
+  .note b{color:var(--ink);font-weight:600}
+  .missing{font-size:12.5px;color:var(--gap);font-family:var(--mono);padding:7px 0 0}
+
+  details.rounds{background:var(--card);border:1px solid var(--line);border-radius:2px;margin-bottom:10px}
+  details.rounds summary{padding:13px 16px;cursor:pointer;font-family:var(--display);font-weight:500;font-size:15px;list-style:none;display:flex;justify-content:space-between;gap:10px}
+  details.rounds summary::-webkit-details-marker{display:none}
+  details.rounds summary .cnt{font-family:var(--mono);font-size:12px;color:var(--ink-2)}
+  details.rounds summary:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+  .round-list{padding:0 16px 14px;display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:2px 18px}
+  .round-list a{font-size:13.5px;text-decoration:none;padding:4px 0;display:block;border-bottom:1px dotted var(--line)}
+  .round-list a:hover,.round-list a:focus-visible{color:var(--accent)}
+
+  .empty{display:none;padding:40px 0;text-align:center;color:var(--ink-2);font-family:var(--mono);font-size:13px}
+  footer{max-width:1180px;margin:0 auto;padding:0 20px 60px;color:var(--ink-2);font-size:12.5px;line-height:1.6}
+  @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+  @media (max-width:560px){.grid{grid-template-columns:1fr}.years{width:100%}.yr{flex:1;text-align:center}}
+</style>
+</head>
+<body>
+
+<header class="masthead">
+  <div class="masthead-inner">
+    <p class="eyebrow">CyberAegis · Linux track · deck cross-reference</p>
+    <h1>Which deck covers this service?</h1>
+    <p class="standfirst">Every Linux presentation from the <strong>2024</strong>, <strong>2025</strong> and <strong>2026</strong> Drive folders, grouped by the service it covers. Companion to the Windows index — same layout, so the three-cell strip still shows which seasons have a deck and a red cell means a gap.</p>
+    <div class="controls">
+      <label class="search">
+        <span>find</span>
+        <input id="q" type="search" placeholder="Type a service, daemon, config path or port — samba, vsftpd, 3306, smb.conf…" autocomplete="off">
+      </label>
+      <div class="years" role="group" aria-label="Filter by season">
+        <button class="yr" data-yr="2026" aria-pressed="true">2026</button>
+        <button class="yr" data-yr="2025" aria-pressed="true">2025</button>
+        <button class="yr" data-yr="2024" aria-pressed="true">2024</button>
+      </div>
+    </div>
+  </div>
+</header>
+
+<main>
+  <div class="sect-head">
+    <h2>Services &amp; subsystems</h2>
+    <p>Grouped by what breaks, not by week number</p>
+  </div>
+  <div class="grid" id="grid"></div>
+  <p class="empty" id="empty">No service matches that search.</p>
+
+  <div class="sect-head">
+    <h2>Practice &amp; training rounds</h2>
+    <p>Round-specific, cross-service — search these when you remember an image, not a topic</p>
+  </div>
+  <div id="rounds"></div>
+</main>
+
+<footer>
+  <p>Built from the Linux folders in Drive. Cards marked <span class="chk">read</span> were opened and grouped on their actual contents; everything else is grouped by title, so a deck may cover a service it isn't named after.</p>
+  <p><b>Filing is not reliable.</b> Several decks sit in the wrong season's folder — the notes call these out where they matter. Year tags below reflect the folder the file is in, not always the season it was written for.</p>
+</footer>
+
+<script>
+const D = [
+  {
+    name:"Processes &amp; system services",
+    key:"systemd · systemctl · units · /proc · cron · timers",
+    items:[
+      {y:2025,t:"Processes and system services I - 2025",id:"11f7f3nanqkcbk3FA4hW9362l671N4n6F55TjJDtIKYY"},
+      {y:2025,t:"[LINUX] Processes and System Services II - 2026/2027",id:"1rJDPsTvIEL-irjWJN34KdcITr5NJMoeLs-2T2l9hSCE"},
+      {y:2025,t:"how2services - 2025",id:"1-4sOQwL2QhaNYFEqRMeZK828pXuxFWNifqjDPLkUbaI"},
+      {y:2024,t:"Processes and system services I - 2024",id:"12zg9pd8LLFJyfWlOziOI1I7fqTaOu-V_vdYCI4AVjyM"},
+      {y:2024,t:"Processes and system services II [2024]",id:"1LXEyfY_Zdr1KkAJsVivS9o4L_lXGhG_4M7eoNivqKkw"},
+      {y:2024,t:"how2services - 2024",id:"1Trp6Js6VikCe4URQRTrgFkzShDzkTF8ehQm-eESPOH4"}
+    ],
+    note:"The Part II deck is titled <b>2026/2027</b> but is filed in the 2025 folder — it's this season's, just misfiled. <b>how2services</b> is the generic \"how do I harden any daemon\" deck; start there when a service has no deck of its own."
+  },
+  {
+    name:"Samba / SMB",
+    key:"port 445 · smbd · /etc/samba/smb.conf · smbclient",
+    items:[
+      {y:2026,t:"[Linux] W7 - Samba",id:"121AGCITEKrJXePMDo-P5fW9KkQnIdOTzYBNUZg7YqB4",v:1},
+      {y:2025,t:"Linux W14 - Samba",id:"195GK5iAb6c533HETlNy4Qn_8ZGuV0vNqNWXUpE8RxcA"},
+      {y:2024,t:"SMB | Linux W6",id:"1xHr-dE6G0RaLWkgR_ENgpEWLEkpp-vDZ6PoSqUYfqos"},
+      {y:2024,t:"SMB Linux W6 Presentation",id:"17-rth-Z_3HRj0Jbaz_oWqwqypJnYxgza",file:1,kind:"video"},
+      {y:2024,t:"SMB Linux W6 Demo",id:"1zFzsrputQZ6PW92Tvnhs7TeD10_w4oqL",file:1,kind:"video"}
+    ],
+    note:"2026 deck also covers: share block syntax in smb.conf, the four user-level control modes, hardening globals (client signing, guest ok, encrypt passwords, force create mode), and named CVEs including SambaCry. Also the FTP-vs-Samba decision, so useful when triaging which one the README wants."
+  },
+  {
+    name:"Web servers — Apache &amp; Nginx",
+    key:"ports 80, 443 · apache2 · nginx · sites-available · .htaccess",
+    items:[
+      {y:2026,t:"[LINUX] HTTP I",id:"180g6og3Pw47_E-oktCCzqYVk9h-nE76LU6WXk5K9fmc"},
+      {y:2025,t:"HTTP I",id:"13qXLxGwaFdzec_tbq_DzNmA-PPtsp-pFHaNuS93J4b4"},
+      {y:2024,t:"HTTP I | Linux W6",id:"1vYNN4CADAtZ88ajmKwmbbkUv1iXL0gLm2-2Q02t7LGI"},
+      {y:2024,t:"HTTP III 2024",id:"1AXpZ4c9WtSOWXwje6xCENxWkzEjYLe2fxw-SJ17MeG8"}
+    ],
+    note:"There is no HTTP II deck in any folder — the numbering jumps from I to III in 2024."
+  },
+  {
+    name:"Web stacks — LAMP / LEMP",
+    key:"Linux + Apache/Nginx + MySQL/MariaDB + PHP",
+    items:[
+      {y:2026,t:"[LINUX] W7 - Web Stacks 2026",id:"1FXTtmEze592xbNR-9M7UIcAv9PlmMujotqGJtG05ip0",v:1},
+      {y:2025,t:"LAMP / LEMP",id:"1J658WosHOJ2YXJ1y3owETng2zXh1vSCl9XuQB6DXhMM"},
+      {y:2024,t:"LAMP / LEMP",id:"1vgvHDRKMamYq7BvZ99UzNRrNs1QlHm09bHJ9BWnIbRk"}
+    ],
+    note:"2026 deck is the conceptual glue only — it names LAMP, LEMP and PERN components and notes a LAMP stack shows up nearly every year in later rounds. Seven slides, no configuration detail; the per-component hardening lives in the HTTP, DB and PHP decks."
+  },
+  {
+    name:"FTP",
+    key:"port 21 · vsftpd · ProFTPD · Pure-FTPd · /etc/vsftpd.conf",
+    items:[
+      {y:2026,t:"[LINUX] W6 - FTP I",id:"1qlT5wMmYiJ7zu9NjkHPEy6KjqABjwnrXMxbrR93SDcw"},
+      {y:2025,t:"Linux W5 - FTP I",id:"1nhF6wL4rIxt1aGfCqWW6izcHIGCbluSH1t-_W_GoXdM"},
+      {y:2025,t:"Linux W6 - FTP II - 2025",id:"10e2gx4EtJPh5DodYQYKip2q--W58w0Z_l6VjAsMHn4M"},
+      {y:2024,t:"FTP I | Linux W4",id:"1BztOQDxZxdfzehkfrfUFfLdimpxbD11zT2itD2FMOUY"},
+      {y:2024,t:"Setting up ProFTPD, Pure-FTPD, and VSFTPD",id:"1PrzRx4g9EnD0-7ljgtEClFAPTwlyBoL5c5udQTZMKBc",doc:1,kind:"doc"},
+      {y:2024,t:"FTPII 2024",id:"1hA0fjGVwobRaPFwSzD7aWYF8v716KJgU",file:1,kind:"video"}
+    ],
+    note:"The 2024 ProFTPD/Pure-FTPd/vsftpd write-up is a Google Doc, not a deck — it's the most step-by-step FTP resource in any of the three folders."
+  },
+  {
+    name:"Databases",
+    key:"MySQL / MariaDB 3306 · PostgreSQL 5432 · mysql_secure_installation",
+    items:[
+      {y:2026,t:"[LINUX] W7 - DBs I 2026",id:"1rP5XgCsikIWAmYriNsVjCWaePhGr3cKfoCC2qut3S5o"},
+      {y:2025,t:"Linux W8 - DBs II",id:"1dYtcJkvl10thpHiA4XAManwFnCldfeulE2TZCT_8rv4"},
+      {y:2024,t:"Linux W12 - DBs I",id:"14AuUYKoaquWUpoBW_geK1731gHWyNF4q6xLCyGxeoCU"},
+      {y:2024,t:"Linux W16 - DBs II",id:"11dgtXNSn6iidOpOZe-4XiaBzDh46aRIXhyOEOIR9DLM"}
+    ],
+    note:"2026 has DBs I but no DBs II yet, and the 2025 folder has DBs II but no DBs I. Only 2024 holds a complete pair."
+  },
+  {
+    name:"PHP",
+    key:"php.ini · php-fpm · disable_functions · expose_php",
+    items:[
+      {y:2026,t:"[LINUX] PHP 2026",id:"1Rcn00waazPKBI1Yd4k8Z0KGRXfBqbYTmvYnwKQMV0X0"},
+      {y:2025,t:"PHP 2025",id:"1_hVyZ0nsIEfvc0sHQ_MaPtmb9uPQXtUa_vYmLYLuJz0"},
+      {y:2024,t:"PHP 2024",id:"1PrvL8vN-UPxLDfD0zFlWWCrYzTvg_RNL282DAkAkQVA"}
+    ]
+  },
+  {
+    name:"CMS",
+    key:"WordPress · Drupal · Joomla on Linux",
+    items:[
+      {y:2025,t:"CMS - Linux 2025",id:"1QqZLMEv6wHNKYe8N8gAhOgowYmkEYZqkLmTDF_2oGuc"},
+      {y:2024,t:"CMS - Linux 2024",id:"1agxMQsiRrxO-J_K8ErIve30p3eVfrBdVWwyZ1LkPjRg"}
+    ],
+    note:"Both files are about 13&nbsp;KB and byte-for-byte near-identical — likely the same stub deck copied forward. Treat as thin."
+  },
+  {
+    name:"Mail",
+    key:"ports 25, 110, 143 · Postfix · Dovecot",
+    items:[
+      {y:2025,t:"Linux - Mail",id:"1SDOJvDALdbtwzpYNy2yqV8IwzOhXgv9e4XkFUHn9bCY"},
+      {y:2024,t:"Mail - 24/25",id:"1u_1PEMgJEWb9wuMuhfy2SktRlG2FdQY3c9hgSS07nes"}
+    ]
+  },
+  {
+    name:"DNS",
+    key:"port 53 · BIND9 · named.conf · resolv.conf",
+    items:[
+      {y:2025,t:"W17: DNS",id:"1C7u9NcDcEzN8_LxZscCN78wL8jg_iQhEwHkktl3xx_k"},
+      {y:2024,t:"W25: DNS",id:"1xcMc4p8SMKSEMu47ACQi8zIb9Rpn0bRCB4HN5CLhKrE"}
+    ],
+    note:"The 2025 deck is three times the size of the 2024 one — prefer it."
+  },
+  {
+    name:"SSH",
+    key:"port 22 · sshd_config · pubkey auth · banners",
+    items:[
+      {y:2026,t:"[LINUX] W3 - SSH",id:"1mnkPdEAIdkMT6WhWa9nC5N0bwc8_i00LtGKrgSqw7gs"},
+      {y:2025,t:"Linux SSH | 25-26",id:"14K34f-AsEspgvdC6IGYHcRybry9KEsEpqPyiK-MdSgk"},
+      {y:2024,t:"Linux SSH | 24-25",id:"1aj-EaTSSDuDDTGBHGaCaeYlZwI4aPRFFqhgegvXAtKo"}
+    ]
+  },
+  {
+    name:"VNC &amp; remote desktop",
+    key:"ports 5900+ · vncserver · x11vnc",
+    items:[
+      {y:2025,t:"Linux Week 24 - VNC 2025",id:"10n3uEmsxDjXHy_yRLHohG2LOtTvl9uNUIYS57Kq-Sk8"},
+      {y:2024,t:"Linux Week 19 VNC 2024",id:"1YOt-QBoRkU10ceKp9JLJ-rC7gnZspjGTcYP5EjzMLWk"}
+    ]
+  },
+  {
+    name:"Printing — CUPS",
+    key:"port 631 · cupsd.conf · /etc/cups",
+    items:[
+      {y:2024,t:"Linux Week 16 - CUPS",id:"1Kf0AN9w_dhQutAcMSYPZthsfd235WZHLYYf62tbdOKI"}
+    ],
+    note:"Only one CUPS deck, from 2024. Samba's print-server role is mentioned in the Samba decks but not configured there."
+  },
+  {
+    name:"Users, groups &amp; PAM",
+    key:"/etc/passwd · /etc/shadow · /etc/group · /etc/pam.d · sudoers",
+    items:[
+      {y:2026,t:"Linux Week 1 - Users and Groups",id:"1AUXKIW1fT3C4N7ZIR0u1G7UH1GWWS9I405Jsmfe6dxI"},
+      {y:2026,t:"PAM I (2026)",id:"1Z-I3saWgs8NGEQZQNpWTQTaG5gdXA_e995WZUP9SX1g"},
+      {y:2025,t:"Linux Week 1 - Users and Groups",id:"17ZL4ZrvjQHV1SEZwuuqFCU-q6lynE2s4L7BM5lyspYU"},
+      {y:2024,t:"Linux Week 1 - Users and Groups",id:"1hUWFkVFN2wgVywcB8XMQbppV8_EV6aOa45uGFfLJtLg"},
+      {y:2024,t:"PAM I (2025)",id:"1Tf4rTRGbMapP5wA4noCO6bHCnx8wF6FeM3Fwe-XRXX0"}
+    ],
+    note:"There is no PAM deck in the 2025 folder — the file titled <b>PAM I (2025)</b> is filed under 2024. There's also no PAM II in any of the three folders."
+  },
+  {
+    name:"Files, filesystems &amp; permissions",
+    key:"chmod · ACLs · SUID/SGID · capabilities · partitions · stat",
+    items:[
+      {y:2026,t:"W1 - Files and Filesystems II",id:"1LjqxQILgwUcWK5KlVKr3rT6Lfaf5Vvv0-ozw0eadtQk"},
+      {y:2025,t:"Files and filesystems II",id:"1fl87Tx_sLj4QsG75rp-b0Xtj76Vx3gmOCPziDF6I-K0"},
+      {y:2024,t:"Files and Filesystems I [2024]",id:"1o0EYGmHFQVziygxzzVMGxpArPjSlY7gWONxniHPDkIU"},
+      {y:2024,t:"Files and filesystems II",id:"17sBLp8NAh_hcE8-yLml-2SerjTEfXyl8mnD9nZA_78g"},
+      {y:2024,t:"Files &amp; Filesystems 2024",id:"1ox7Wbx4B2cXLpbdm0CIJ7NM5k__oRifm",file:1,kind:"video"}
+    ],
+    note:"Part I only exists for 2024. 2025 and 2026 jump straight to Part II, so the fundamentals are only in the older deck."
+  },
+  {
+    name:"Firewall",
+    key:"ufw · iptables · nftables",
+    items:[
+      {y:2026,t:"W2 - Firewall",id:"14Pz6ioUfLUO9900Wwfq3zDUqBcbqTWqfhPbq6nrB4Zg"},
+      {y:2025,t:"Firewall",id:"1z3k-aoXNquCY0E6wtRe7wtjkk5F0Eq_iHOCbyHOZ4FY"},
+      {y:2024,t:"Firewall",id:"1jwAAySJghc4E4wrrdFhTquCPf-ZkenNgHdKQaXSqnXo"},
+      {y:2024,t:"firewall",id:"1I86Ztt_NdlQ5McpdBqofaeCzm7w2MlCq",file:1,kind:"video"}
+    ],
+    note:"The 2026 deck is seven times the size of the 2025 and 2024 ones, which are near-identical 68&nbsp;KB copies."
+  },
+  {
+    name:"Kernel",
+    key:"sysctl · /etc/sysctl.conf · GRUB · kernel modules · lsmod",
+    items:[
+      {y:2026,t:"[LINUX] W4 - The Linux Kernel (2026-27)",id:"1jxr9ypfFJV8kGa7RJsCO27dz_LXmRbgSHW5h4_su8qI"},
+      {y:2025,t:"Linux W4 - The Linux Kernel (2025-26)",id:"18SiV64yKicJcF_6l5yuwyp-fTmdpyckRjY3X2Dv37U4"},
+      {y:2024,t:"Linux W3 - The Linux Kernel",id:"1z0PXnzQU5LB2od4Ss9TfYW_8CqI-BJiPANruPCVumNM"},
+      {y:2024,t:"Kernel Modules",id:"1mp2_nKYlZW0tUFrvtLcsyZJ4CoClREh_SFr4W4_74Tg"}
+    ]
+  },
+  {
+    name:"Package management",
+    key:"apt · dpkg · sources.list · snap · flatpak",
+    items:[
+      {y:2026,t:"Package Management | 26-27",id:"1I08cifIqoonWhDKSe4X6NJEilGOdALx2HAZOUX2om9s"},
+      {y:2025,t:"Linux Package Management | 25-26",id:"1ADfOubatM9X5U3pUawI4XRoijvU3Wk67EwmFlQOJBaM"},
+      {y:2024,t:"Linux Package Management | 24-25",id:"187nTFUX7kNmFdp-lXpFh6sPQzuCwarj2JR6NWZtW4XA"},
+      {y:2024,t:"Linux Package Management | 24-25",id:"1-RaAEWEsukgG2z-I-KJapdCvksiA0Iit",file:1,kind:"video"},
+      {y:2024,t:"Snap 2024",id:"1CeGrzIFxz5toudjiGw6OeNXuUtUfRnuwI6WmkCEpp2M"}
+    ],
+    note:"All three season decks are ~130&nbsp;KB and appear to be the same deck renamed each year. Snap and Flatpak coverage only exists in 2024 files."
+  },
+  {
+    name:"Logging",
+    key:"/var/log · rsyslog · journalctl · auditd",
+    items:[
+      {y:2026,t:"[LINUX] Week 6 - Logging",id:"1ZigGpNj68Rov9PopWvQ7OXcOfhbDeaKJrpKpkpr6uY8"},
+      {y:2025,t:"Logging W6",id:"1hBfK7Q1a9ANX0N_izqPeJW6L3jGRiVAzItjbgLbbf4I"}
+    ],
+    note:"The 2025 logging deck is about 22&nbsp;KB — likely a near-empty shell. The 2026 one is ten times larger and is the one to use."
+  },
+  {
+    name:"Scripting",
+    key:"bash · sh · cron · hardening scripts",
+    items:[
+      {y:2026,t:"[LINUX] W5 - Scripting I (2026/27)",id:"19dMF44nNA5AOoWgjjKSv_Ukci9yQfQU0n9dKRKwlKNI"},
+      {y:2025,t:"Linux Scripting I",id:"1Oq8ekG-FPfZoc9Tr4pZCOZJwlYqLpWhDYPHTJG6s-QU"},
+      {y:2025,t:"Scripting II (2025)",id:"1az7Cxbd93eWuhdlidfC-TPTz5n8vixG2z77La9iAx-c"},
+      {y:2025,t:"[LINUX] Scripting II (2026)",id:"1nTkNWpQH4Ta_MSe_GQPYdFMugQeoD7EvbZ0agjNDOzc"},
+      {y:2025,t:"Scripting III - 2025",id:"1Dw543zuU7Ttx8hJ11FUsYtPLVP5HFJ1m0rIUOix5Ea4"},
+      {y:2024,t:"Linux W4 - Scripting I",id:"1h8Be37fIGWdMXCWib8A7TBHt3bQRLdbgawiXkkfXbhA"},
+      {y:2024,t:"Linux Scripting I",id:"1L1KLyAmubqHTCkUovwcN6bCfKv_Oaty6mYlnH2RSD_c"},
+      {y:2024,t:"Scripting II (2024)",id:"1FU42TFqoiPXYzGH9_kVKIvadBMT2p8cuoi70YwB9X7M"},
+      {y:2024,t:"Scripting III - 2024",id:"1TTeZRYn_xH69pgPhqQFJ6OLKOo1QzaO3jLZt_8NsNW4"}
+    ],
+    note:"<b>[LINUX] Scripting II (2026)</b> is this season's deck but sits in the 2025 folder. 2026 has no Scripting III yet."
+  },
+  {
+    name:"Backdoors &amp; hardening",
+    key:"backdoor hunting · single user mode · persistence",
+    items:[
+      {y:2025,t:"Backdoor Hunting",id:"1JGNv9xj8sVJnG_Wjhla__OJ7HC0xepVl_xU6FLVChS8"},
+      {y:2025,t:"Defence Against the Dark Arts: Linux",id:"19rdY9UEmaQdMnRvKOV9yXwaBZXPmA6P4-qhenaXh0nY"},
+      {y:2025,t:"Single User Mode and Other Tips &amp; Tricks - 2025",id:"1nvnCJGa2dKqxUvPUR7tovT0ju1EndEZrpdWSwqNoMc0"},
+      {y:2024,t:"Backdoor Hunting",id:"1jqwddd9NyqPJP2l_tuJJoFvoZKDrp6262jhSNcNU9vA"},
+      {y:2024,t:"Backdoor Hunting (short version)",id:"1qm5IeM_3s_XLgthmQO8pu_9IXkkKwdwcgjkhY66jV3o"},
+      {y:2024,t:"Defence Against the Dark Arts: Linux",id:"1tA0yxP5V7q9vEikWwTJisOALUUK6IHgU58klPO6KnKo"},
+      {y:2024,t:"Single User Mode and Other Tips &amp; Tricks - 2024",id:"1B3ird30AfnrMWCKFm8JjNT2_5NOQ1iQJfZZAOy15Q8c"}
+    ],
+    note:"Three Backdoor Hunting files exist across two folders; the 50&nbsp;KB one in 2024 is a much shorter cut than the 493&nbsp;KB versions."
+  },
+  {
+    name:"Baselining",
+    key:"clean vs dirty image diffing · known-good state",
+    items:[
+      {y:2025,t:"Baselining - Linux 2025",id:"1omyI2Gn_kWG6c1zN71UwVQfsTiJH4tb47C2odJ9GUqI"},
+      {y:2024,t:"Linux W24 - Baselining",id:"1-N0Oq2vzbztKjbgc-YFje5FmmHbDyvvM41Bpz--Y2RU"},
+      {y:2024,t:"Baselining Pres",id:"1ai2QSARZoKXMzJGe65TpCeOx-sHT0KvKe_waRunjd3Q"}
+    ]
+  },
+  {
+    name:"Distro — Linux Mint",
+    key:"Mint Update Manager · Flatpak · Cinnamon",
+    items:[
+      {y:2026,t:"[LINUX] Mint 2026",id:"1pKCgsVHV4agL8jLflgTgPlSkZBjx8pUaQwdDB6HURFA"},
+      {y:2025,t:"Mint 2025",id:"18CpRy_m35R3o_v6BDbSYmW3AugJIaE-V9z-CSrUp0CE"},
+      {y:2024,t:"Mint Introduction",id:"1cldL9-gKHb7FhMkeAosJ1pDBv-2DRrCodHO9UmT87I4"},
+      {y:2024,t:"Linux W17 - Linux Mint 2: Mint Update Manager + Flatpak",id:"1EYCxOIuBhrU7EWcgy_lAoz9KGm9FymF0M2T3DOYgc5g"},
+      {y:2024,t:"Linux Mint 2025-26 | Mint Update Manager + Flatpak",id:"16b5n23J2N7Ep3ave37w6EZRJ5UAXWn3bePd0_0K8DtM"},
+      {y:2024,t:"Round 2 - Mint Debrief",id:"1oISYX1RVoG_9lVR7yQXluhObxP6zoVGtyFdTdoEf2x8"}
+    ],
+    note:"The deck titled <b>Linux Mint 2025-26</b> is filed under 2024. Mint has more coverage than any other distro-specific topic — worth knowing, since Mint images showed up repeatedly in past seasons."
+  },
+  {
+    name:"Browsers",
+    key:"Chrome / Chromium policies on Linux",
+    items:[
+      {y:2024,t:"Linux W26 - Chrome",id:"1lzJyM33-96_4dWPY0KQTekICfkzoT7GhIk5w2IKDnM4"}
+    ],
+    note:"Only one browser deck across all three Linux folders. The Windows track's Browser Hardening deck covers Firefox and Chrome more fully."
+  }
+];
+
+const ROUNDS = [
+  {y:2026,label:"2026 season",items:[
+    {t:"Linux FL Tryouts",id:"1Uqc-l-H_XH7tS59gbYDs4Qb8C-LIhx_NhKmzqRETu_U"},
+    {t:"Linux PR1",id:"1nuNeMDw05ZcHxNwVqLV5m-_bpCrxTig5tu6CRyb8sb8"}
+  ]},
+  {y:2025,label:"2025 season",items:[
+    {t:"Linux Tryouts Hint Sheet (doc)",id:"1YPPsqWToAy90ivOrtD-8_1heWn9tBshVh0aAuyiZp4s",doc:1},
+    {t:"Linux PR1",id:"1pFMlmFwbzJGMDRsR6hHqlnBr9d6y8y2i3KqEjMD2C0c"},
+    {t:"Linux PR2",id:"1aqC418DxecAzmuppvLewyIMTfChuHwh_41pvm7Y6aow"},
+    {t:"Linux PR4",id:"1yeUoyEozsHfzzFUn6vi5SBx7B-5OT74alCZtisDPKfw"},
+    {t:"Linux PR5",id:"1V8qUI5eKlYSn69Cup3pwKgPEu-me694nmsf41cJv4Bg"},
+    {t:"PR6",id:"13HyV0vB4CA6KfJ86eNn3d6lRVkxqBFE4-9CLtBSTogk"},
+    {t:"Linux PR7",id:"1ejjU4vd_W0iF2o9Clm70NrWc5NdChba--f2XH0uJtC0"},
+    {t:"Linux PR8",id:"1nxJrOtYAzTn9tROOAtL5lyw1mf3Ed32P9i1Ygi-naQk"},
+    {t:"Linux TR1 2025",id:"1JJhsUc_3M0vd60UJT93YgtBeQQZFTPIrkiFWJd5jkjs"},
+    {t:"Linux TR3 2025",id:"1t8oAc29-NIre1q-KwodHYozA2_b-FgUUEWwrqPaiHbA"},
+    {t:"Linux TR4 2025",id:"17VKGtvZc-vdzcQDeHLe-p7mMNyndN1-REvwUB0hcmv4"},
+    {t:"Linux TR5",id:"1yhNJTZMmMDgElUu5ZDk-7SztXEA7GccKpPofW7mUCLQ"},
+    {t:"Linux TR7 2025",id:"1SbJyjtaF4WEZGyj076Ivsm5AMgGT0U96ZHsTbrN3OUg"},
+    {t:"Linux TR9 2025",id:"1NzYXbtzRPfBLFGQYW9k_BLAwHzpNDs7sB9_GZ0mQBbU"},
+    {t:"Linux TR9 FQ3 Walkthrough",id:"1uyl8nhB6IT94r4f3ymRZYFgaVMDLpi2Utes1cEacKNY"},
+    {t:"Linux TR10",id:"1pCQhPHT3vv8NJPS9iUua97hFo-OdHh7MkvA9NmiF1nw"},
+    {t:"Linux ICC 2025",id:"1YuRml34HYgvzKn4OkWn4gaayBMtnIeIBovXX2k5keo4"}
+  ]},
+  {y:2024,label:"2024 season",items:[
+    {t:"LINUX PR1",id:"1TKacYFlmNGLJK2JgwXJLN5fBwR-bUjINDNMngZ7nZ4s"},
+    {t:"Linux PR2",id:"1alwOJRTyO9MJBJ-CkCmc0gHMi67geb0YN1j1vkHbli4"},
+    {t:"Linux PR3 - 2024",id:"1ttEKDl7MyZP1wl768_0V4B9i8jwOzqZQVtQE9YbMads"},
+    {t:"Linux PR4 2024",id:"1B5WfZTFZM_soEjkI7SE_ZVEigdsZBvfRGlGdz3XSdas"},
+    {t:"Linux PR5",id:"1T_PgOqKJJWJVdQs5rYNMDVJj_aVejye2CoRe7heztkA"},
+    {t:"Linux PR6 Solutions",id:"1N7IYFdHBEawojM7pxly6V9X08XU0S2k8cm9WMiGQtMc"},
+    {t:"Linux TR1 2024",id:"1UHWHHOlstW60Wrzb5r-cGZb79eyavnIav07VY-hxBVg"},
+    {t:"Linux TR2",id:"1vVjZVXHOhraT7-NcUz5P4qeT1ljLX94uxQ3462s-iAc"},
+    {t:"Linux TR3",id:"1Njc1BfR6PnZG3XYFg9aLSDZF0dKUTLbk451C2pKQPx0"},
+    {t:"Linux TR4",id:"106BpJ5jjylShJQkwVd7GY5yEwzTlf4XU8rlse0eGASw"},
+    {t:"Linux TR5",id:"1pnGp7Vd4sAN7fCOTwRnMWp2FMYBU5-k9ZgadSkz-G2Q"},
+    {t:"Linux TR6",id:"1baIcVWoqYvjm5JxQ_PbraNQuFXJjYC6qOd_wlvre-Oc"},
+    {t:"Linux TR7",id:"1AOomTJg64T9RyIaxQ8kGy7C0hb7RFVhu0ctKXWDt2hA"},
+    {t:"Linux TR8",id:"1yWh2Oh_m7wibAz21-6h5Yo5xtu_lpKCf_LYO_JE7zMg"},
+    {t:"2024 tr9 juice",id:"1cMh5kQBbn4yNUap9Gr5_pgY_j9hYgmBLgLTukUkf2fk"},
+    {t:"Linux TR10",id:"1q-CmOBa4P8p5mPfWngkZqlMwRyB_paL3vGa7U6o_VRQ"},
+    {t:"Linux TR11 | CA Juice",id:"1tJlEy-Dt3zeWJhYayPUd22ButePq3ZMbOSfDLxIQC7c"},
+    {t:"tr12 linux juice",id:"1H3Ea72pQhCkpYHrN8sbkImhn-BQcOg1tg1G8FaEoZmQ"},
+    {t:"Linux TR13",id:"17gfGpOC3h7pja4sijF_PPQnfhBRLuqm6FtYrdn9aFgI"},
+    {t:"Linux TR14",id:"1eAo70K2q1eL0iMASqGr3X8AEQMkCjRBVGtuqSg1yG64"},
+    {t:"Linux ICC 2024",id:"17GAn-xH-WH-vd1krfLi1oYULoD_pvRuNuCxKGtUxZG0"},
+    {t:"2024 Linux Exhibition Round 1",id:"1LZjhuTJl3CZzFsL_bNimhaFJ6a-RSXJc3v7IZST10ng"},
+    {t:"semifinals review",id:"1MLPoXk2dOSQKFuayISMzV3yFrDzMZ0kmYLVy1jmCkbM"},
+    {t:"Week13 FQ3 TR3 Walkthrough (video)",id:"187bT1d-kv-jnG67J5YxCaJnuT0S4yEm4",file:1}
+  ]}
+];
+
+const YEARS = [2026,2025,2024];
+const active = new Set(YEARS);
+
+function url(i){
+  if(i.file) return "https://drive.google.com/file/d/"+i.id+"/view";
+  if(i.doc)  return "https://docs.google.com/document/d/"+i.id+"/edit";
+  return "https://docs.google.com/presentation/d/"+i.id+"/edit";
+}
+const strip = s => s.replace(/&[a-z]+;/g," ");
+
+function renderGrid(){
+  const q = document.getElementById("q").value.trim().toLowerCase();
+  const grid = document.getElementById("grid");
+  grid.innerHTML = "";
+  let shown = 0;
+
+  D.forEach(g=>{
+    const items = g.items.filter(i=>active.has(i.y));
+    if(!items.length) return;
+    const hay = strip(g.name+" "+g.key+" "+(g.note||"")+" "+g.items.map(i=>i.t).join(" ")).toLowerCase();
+    if(q && !hay.includes(q)) return;
+    shown++;
+
+    const card = document.createElement("article");
+    card.className = "card";
+
+    const cells = YEARS.map(y=>{
+      const on = g.items.some(i=>i.y===y);
+      return `<div class="cell ${on?"has":"none"}">${y}${on?"":" —"}</div>`;
+    }).join("");
+
+    const rows = items.map(i=>`
+      <div class="row">
+        <span class="tag t${String(i.y).slice(2)}">${i.y}</span>
+        <span><a href="${url(i)}" target="_blank" rel="noopener">${i.t}</a>${i.kind?`<span class="kind">${i.kind}</span>`:""}${i.v?'<span class="chk">read</span>':""}</span>
+      </div>`).join("");
+
+    const missing = YEARS.filter(y=>!g.items.some(i=>i.y===y));
+
+    card.innerHTML = `
+      <div class="card-top">
+        <h3>${g.name}</h3>
+        <div class="key">${g.key}</div>
+      </div>
+      <div class="strip">${cells}</div>
+      <div class="card-body">
+        ${rows}
+        ${missing.length?`<div class="missing">no deck: ${missing.join(", ")}</div>`:""}
+        ${g.note?`<p class="note">${g.note}</p>`:""}
+      </div>`;
+    grid.appendChild(card);
+  });
+
+  document.getElementById("empty").style.display = shown?"none":"block";
+}
+
+function renderRounds(){
+  const q = document.getElementById("q").value.trim().toLowerCase();
+  const wrap = document.getElementById("rounds");
+  wrap.innerHTML = "";
+  ROUNDS.forEach(b=>{
+    if(!active.has(b.y)) return;
+    const items = b.items.filter(i=>!q || i.t.toLowerCase().includes(q));
+    if(!items.length) return;
+    const d = document.createElement("details");
+    d.className = "rounds";
+    if(q) d.open = true;
+    d.innerHTML = `<summary>${b.label}<span class="cnt">${items.length} decks</span></summary>
+      <div class="round-list">${items.map(i=>`<a href="${url(i)}" target="_blank" rel="noopener">${i.t}</a>`).join("")}</div>`;
+    wrap.appendChild(d);
+  });
+}
+
+function render(){ renderGrid(); renderRounds(); }
+
+document.getElementById("q").addEventListener("input", render);
+document.querySelectorAll(".yr").forEach(b=>{
+  b.addEventListener("click", ()=>{
+    const y = +b.dataset.yr;
+    if(active.has(y) && active.size>1){ active.delete(y); b.setAttribute("aria-pressed","false"); }
+    else { active.add(y); b.setAttribute("aria-pressed","true"); }
+    render();
+  });
+});
+
+render();
+</script>
+</body>
+</html>
