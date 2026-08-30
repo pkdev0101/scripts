@@ -72,6 +72,48 @@ fi
 
 echo
 echo "======================"
+echo "Checking for duplicate entries in /etc/shadow (2 pts)"
+SHADOW_DUPES=$(awk -F: '{print $1}' /etc/shadow | sort | uniq -d 2>/dev/null)
+if [ -n "$SHADOW_DUPES" ]; then
+    echo "${RED}CRITICAL: Duplicate entries detected in /etc/shadow:${RESET}"
+    printf '%s' "$SHADOW_DUPES" | while IFS= read -r dup_user; do
+        [ -z "$dup_user" ] && continue
+        count=$(grep -c "^${dup_user}:" /etc/shadow 2>/dev/null || echo "0")
+        echo "${RED}  - $dup_user appears $count times in /etc/shadow${RESET}"
+        echo "${RED}    Action: Review and remove duplicate entries:${RESET}"
+        echo "${RED}    $ sudo vi /etc/shadow${RESET}"
+    done
+else
+    echo "[+] No duplicate entries in /etc/shadow."
+fi
+
+echo
+echo "======================"
+echo "Duplicate UID remediation guide"
+echo "(Only run if you've identified which accounts to keep/remove)"
+DUPLICATE_UID_REPORT=$(awk -F: '{print $3}' /etc/passwd | sort | uniq -d | while read -r dup_uid; do
+    [ -z "$dup_uid" ] && continue
+    accounts=$(awk -F: -v u="$dup_uid" '$3 == u {print $1}' /etc/passwd)
+    count=$(echo "$accounts" | wc -l)
+    if [ "$count" -gt 1 ]; then
+        echo "UID $dup_uid: $accounts"
+    fi
+done)
+
+if [ -n "$DUPLICATE_UID_REPORT" ]; then
+    echo "${YELLOW}REMEDIATION: For each duplicate UID below, keep the primary account and remove the duplicate:${RESET}"
+    printf '%s\n' "$DUPLICATE_UID_REPORT" | while IFS= read -r line; do
+        [ -z "$line" ] && continue
+        echo "  $line"
+        uid=$(echo "$line" | cut -d: -f1)
+        account=$(echo "$line" | cut -d: -f2- | awk '{print $NF}')
+        echo "${YELLOW}    To remove a duplicate account: sudo userdel -r <username>${RESET}"
+        echo "${YELLOW}    To remove from shadow only: sudo sed -i '/<duplicate>/d' /etc/shadow${RESET}"
+    done
+fi
+
+echo
+echo "======================"
 echo "Checking for duplicate GIDs"
 DUP_GIDS=$(awk -F: '{print $3}' /etc/group | sort | uniq -d)
 if [ -n "$DUP_GIDS" ]; then
