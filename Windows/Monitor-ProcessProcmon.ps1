@@ -221,4 +221,36 @@ if (-not $KeepIntermediateFiles) {
 
 Log "Done -> $csvOut" Green
 if (Test-Path $regOut) { Log "Registry locations -> $regOut" Green }
+
+# ---------------------------------------------------------------------------
+# Split CSV by Operation Type (automatic)
+# ---------------------------------------------------------------------------
+try {
+    Log 'Splitting events by Operation type...' Cyan
+    $rows = Microsoft.PowerShell.Utility\Import-Csv $csvOut
+    if ($rows.Count -gt 0) {
+        $opCol = ($rows[0].PSObject.Properties.Name | Where-Object { $_ -match '^Operation$' } | Select-Object -First 1)
+        if ($opCol) {
+            $grouped = $rows | Group-Object -Property $opCol -AsHashTable -AsString
+            $outputDir = Split-Path $csvOut
+            $timestamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+            $splitCount = 0
+
+            foreach ($opType in ($grouped.Keys | Sort-Object)) {
+                $safe = [regex]::Replace($opType, '[\\/:*?"<>|]', '_') -replace '_+', '_'
+                $safe = $safe.Trim('_')
+                if (-not $safe) { $safe = 'unknown' }
+
+                $outFile = Join-Path $outputDir "procmon_pid${tag}_${timestamp}_op_${safe}.csv"
+                $grouped[$opType] | Microsoft.PowerShell.Utility\Export-Csv -Path $outFile -NoTypeInformation -Force
+                Log "  ✓ $opType : $($grouped[$opType].Count) event(s)" Gray
+                $splitCount++
+            }
+            Log "Created $splitCount file(s) grouped by Operation type." Green
+        }
+    }
+} catch {
+    Log "Error splitting by Operation: $($_.Exception.Message)" Yellow
+}
+
 $csvOut
