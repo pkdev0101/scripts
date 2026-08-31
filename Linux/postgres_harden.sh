@@ -1,20 +1,34 @@
-#!/bin/bash
+#!/usr/bin/env bash
 #
-# postgres_harden.sh - Comprehensive PostgreSQL Security Hardening
+# postgres_harden_debian.sh
 #
-# Hardens PostgreSQL installation with:
-#   - Connection security (pg_hba.conf)
-#   - Authentication hardening
-#   - User/role privilege restriction
-#   - Logging and audit configuration
-#   - Database encryption support
-#   - Network security
-#   - File permissions
-#   - Password policies
-#   - Configuration hardening
+# PostgreSQL hardening for Debian-family PostgreSQL packages.
+# Designed for:
+#   - Ubuntu 22.04 LTS
+#   - Ubuntu 24.04 LTS
+#   - Linux Mint 21 "Vanessa"
+#
+# Supports packaged PostgreSQL clusters (for example 14/main, 16/main)
+# without hard-coding a PostgreSQL major version.
+#
+# Defaults:
+#   - localhost-only TCP listening
+#   - SCRAM-SHA-256 password authentication
+#   - peer authentication for the local postgres OS account
+#   - TLS 1.2 minimum when SSL is already configured and enabled
+#   - security-focused logging
+#   - safe backups and rollback on restart failure
+#
+# Usage:
+#   sudo ./postgres_harden_debian.sh
+#   sudo ./postgres_harden_debian.sh --cluster 16/main
+#
+# IMPORTANT:
+#   Review this script before using it on a production database.
 #
 
 set -Eeuo pipefail
+umask 077
 
 section() {
     echo
@@ -23,379 +37,537 @@ section() {
     echo "============================================================"
 }
 
+info() { echo "[+] $*"; }
+warn() { echo "[!] $*"; }
+fail() { echo "[-] ERROR: $*" >&2; exit 1; }
+
 if [[ $EUID -ne 0 ]]; then
-    echo "ERROR: This script must be run as root or with sudo"
-    exit 1
+    fail "This script must be run as root or with sudo"
 fi
+
+# ---------------------------------------------------------------------------
+# Arguments
+# ---------------------------------------------------------------------------
+
+REQUESTED_CLUSTER=""
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --cluster)
+            [[ $# -ge 2 ]] || fail "--cluster requires VERSION/NAME (example: 16/main)"
+            REQUESTED_CLUSTER="$2"
+            shift 2
+            ;;
+        -h|--help)
+            cat <<'EOF'
+Usage:
+  sudo ./postgres_harden_debian.sh
+  sudo ./postgres_harden_debian.sh --cluster VERSION/NAME
+
+Examples:
+  sudo ./postgres_harden_debian.sh
+  sudo ./postgres_harden_debian.sh --cluster 14/main
+  sudo ./postgres_harden_debian.sh --cluster 16/main
+EOF
+            exit 0
+            ;;
+        *)
+            fail "Unknown argument: $1"
+            ;;
+    esac
+done
 
 section "POSTGRESQL SECURITY HARDENING"
 
-# Detect PostgreSQL installation
+# ---------------------------------------------------------------------------
+# OS detection
+# ---------------------------------------------------------------------------
+
+[[ -r /etc/os-release ]] || fail "Cannot identify operating system (/etc/os-release missing)"
+# shellcheck disable=SC1091
+. /etc/os-release
+
+OS_ID="${ID:-unknown}"
+OS_NAME="${PRETTY_NAME:-$OS_ID}"
+OS_LIKE="${ID_LIKE:-}"
+
+case "$OS_ID" in
+    ubuntu|linuxmint|debian)
+        ;;
+    *)
+        if [[ "$OS_LIKE" != *debian* && "$OS_LIKE" != *ubuntu* ]]; then
+            fail "Unsupported OS: $OS_NAME. This script targets Debian/Ubuntu-family systems."
+        fi
+        ;;
+esac
+
+info "Operating system: $OS_NAME"
+
+# ---------------------------------------------------------------------------
+# PostgreSQL tooling / cluster detection
+# ---------------------------------------------------------------------------
+
+command -v psql >/dev/null 2>&1 || fail "psql not found. Install PostgreSQL first."
+command -v pg_lsclusters >/dev/null 2>&1 || \
+    fail "pg_lsclusters not found. Install the postgresql-common package."
+
 POSTGRES_USER="postgres"
-POSTGRES_HOME=$(eval echo "~$POSTGRES_USER")
-POSTGRES_DATA=""
-POSTGRES_CONFIG=""
-POSTGRES_HBA=""
+id "$POSTGRES_USER" >/dev/null 2>&1 || fail "postgres operating-system account not found"
 
-# Try to find PostgreSQL data directory and config
-if command -v pg_config >/dev/null 2>&1; then
-    POSTGRES_LIB=$(pg_config --libdir)
-    echo "[+] PostgreSQL found"
+mapfile -t CLUSTERS < <(pg_lsclusters -h 2>/dev/null | awk 'NF >= 6 {print $1 "/" $2}')
+
+(( ${#CLUSTERS[@]} > 0 )) || fail "No PostgreSQL clusters were found"
+
+if [[ -n "$REQUESTED_CLUSTER" ]]; then
+    FOUND=0
+    for c in "${CLUSTERS[@]}"; do
+        if [[ "$c" == "$REQUESTED_CLUSTER" ]]; then
+            FOUND=1
+            break
+        fi
+    done
+    (( FOUND == 1 )) || fail "Requested cluster '$REQUESTED_CLUSTER' was not found"
+    TARGET_CLUSTER="$REQUESTED_CLUSTER"
 else
-    echo "[-] PostgreSQL not installed or pg_config not found"
-    exit 1
-fi
+    # Prefer the first online cluster. If none are online, use the first cluster.
+    TARGET_CLUSTER=""
+    while read -r ver name port status owner data log; do
+        if [[ "$status" == "online" ]]; then
+            TARGET_CLUSTER="$ver/$name"
+            break
+        fi
+    done < <(pg_lsclusters -h 2>/dev/null)
 
-# Find postgresql.conf
-for path in /etc/postgresql /etc/postgresql/* /var/lib/postgresql /var/lib/postgresql/*/main; do
-    if [[ -f "$path/postgresql.conf" ]]; then
-        POSTGRES_CONFIG="$path/postgresql.conf"
-        POSTGRES_DATA=$(dirname "$path")
-        POSTGRES_HBA="$path/pg_hba.conf"
-        break
+    [[ -n "$TARGET_CLUSTER" ]] || TARGET_CLUSTER="${CLUSTERS[0]}"
+
+    if (( ${#CLUSTERS[@]} > 1 )); then
+        warn "Multiple PostgreSQL clusters detected: ${CLUSTERS[*]}"
+        warn "Automatically selected: $TARGET_CLUSTER"
+        warn "Use --cluster VERSION/NAME to choose a different cluster."
     fi
-done
-
-if [[ -z "$POSTGRES_CONFIG" ]]; then
-    echo "[-] ERROR: Could not find postgresql.conf"
-    echo "    Checked: /etc/postgresql*, /var/lib/postgresql*"
-    exit 1
 fi
 
-echo "[+] PostgreSQL config: $POSTGRES_CONFIG"
-echo "[+] PostgreSQL data dir: $POSTGRES_DATA"
-echo "[+] PostgreSQL HBA config: $POSTGRES_HBA"
+PG_VERSION="${TARGET_CLUSTER%%/*}"
+PG_CLUSTER="${TARGET_CLUSTER#*/}"
 
-# Backup directory
+[[ "$PG_VERSION" =~ ^[0-9]+([.][0-9]+)?$ ]] || fail "Invalid detected PostgreSQL version: $PG_VERSION"
+[[ -n "$PG_CLUSTER" ]] || fail "Invalid detected PostgreSQL cluster name"
+
+PG_BIN="/usr/lib/postgresql/$PG_VERSION/bin"
+[[ -x "$PG_BIN/postgres" ]] || fail "postgres server binary not found at $PG_BIN/postgres"
+
+# Debian/Ubuntu package layout.
+PG_CONFIG="/etc/postgresql/$PG_VERSION/$PG_CLUSTER/postgresql.conf"
+PG_HBA="/etc/postgresql/$PG_VERSION/$PG_CLUSTER/pg_hba.conf"
+
+# Read data directory from pg_lsclusters, not from the config directory.
+PG_DATA="$(pg_lsclusters -h "$PG_VERSION" "$PG_CLUSTER" 2>/dev/null | awk 'NR==1 {print $6}')"
+
+[[ -f "$PG_CONFIG" ]] || fail "Could not find PostgreSQL config: $PG_CONFIG"
+[[ -f "$PG_HBA" ]] || fail "Could not find PostgreSQL HBA config: $PG_HBA"
+[[ -n "$PG_DATA" && -d "$PG_DATA" ]] || fail "Could not determine PostgreSQL data directory"
+
+info "PostgreSQL cluster: $PG_VERSION/$PG_CLUSTER"
+info "PostgreSQL config:  $PG_CONFIG"
+info "PostgreSQL HBA:     $PG_HBA"
+info "PostgreSQL data:    $PG_DATA"
+
+PG_MAJOR="${PG_VERSION%%.*}"
+
+# ---------------------------------------------------------------------------
+# Backup
+# ---------------------------------------------------------------------------
+
 BACKUP_DIR="/root/postgres-hardening-backup-$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$BACKUP_DIR"
 
 section "BACKING UP POSTGRESQL CONFIGURATION"
 
-cp -a "$POSTGRES_CONFIG" "$BACKUP_DIR/postgresql.conf.backup"
-cp -a "$POSTGRES_HBA" "$BACKUP_DIR/pg_hba.conf.backup"
+cp -a "$PG_CONFIG" "$BACKUP_DIR/postgresql.conf.backup"
+cp -a "$PG_HBA" "$BACKUP_DIR/pg_hba.conf.backup"
 
-echo "[+] Backup saved to: $BACKUP_DIR"
+# postgresql.auto.conf may contain ALTER SYSTEM settings.
+if [[ -f "$PG_DATA/postgresql.auto.conf" ]]; then
+    cp -a "$PG_DATA/postgresql.auto.conf" "$BACKUP_DIR/postgresql.auto.conf.backup"
+fi
 
-section "1. HARDENING postgresql.conf"
+info "Backup saved to: $BACKUP_DIR"
 
-# Create temporary config file
-TEMP_CONFIG=$(mktemp)
-cp "$POSTGRES_CONFIG" "$TEMP_CONFIG"
+rollback() {
+    warn "Rolling back PostgreSQL configuration"
+    cp -a "$BACKUP_DIR/postgresql.conf.backup" "$PG_CONFIG"
+    cp -a "$BACKUP_DIR/pg_hba.conf.backup" "$PG_HBA"
 
-# Helper function to set PostgreSQL config parameter
+    if [[ -f "$BACKUP_DIR/postgresql.auto.conf.backup" ]]; then
+        cp -a "$BACKUP_DIR/postgresql.auto.conf.backup" "$PG_DATA/postgresql.auto.conf"
+    fi
+
+    if command -v pg_ctlcluster >/dev/null 2>&1; then
+        pg_ctlcluster "$PG_VERSION" "$PG_CLUSTER" restart >/dev/null 2>&1 || true
+    else
+        systemctl restart postgresql >/dev/null 2>&1 || true
+    fi
+}
+
+trap 'echo "[-] Script failed near line $LINENO" >&2' ERR
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+# Update a PostgreSQL parameter in a copied config file.
+# This handles active and commented-out package defaults.
 set_postgres_param() {
     local param="$1"
     local value="$2"
     local file="$3"
 
-    if grep -q "^[[:space:]]*$param[[:space:]]*=" "$file"; then
-        # Parameter exists, replace it
-        sed -i "s/^[[:space:]]*$param[[:space:]]*=.*/$param = $value/" "$file"
+    if grep -Eq "^[[:space:]]*#?[[:space:]]*${param}[[:space:]]*=" "$file"; then
+        sed -Ei \
+            "s|^[[:space:]]*#?[[:space:]]*${param}[[:space:]]*=.*|${param} = ${value}|" \
+            "$file"
     else
-        # Parameter doesn't exist, add it
-        echo "$param = $value" >> "$file"
+        printf '\n%s = %s\n' "$param" "$value" >> "$file"
     fi
 }
 
-echo "[*] Applying security hardening parameters..."
+cluster_is_online() {
+    pg_lsclusters -h "$PG_VERSION" "$PG_CLUSTER" 2>/dev/null | awk 'NR==1 {exit ($4=="online" ? 0 : 1)}'
+}
 
-# Connection and Authentication Security
-echo "    [+] Connection security..."
-set_postgres_param "ssl" "on" "$TEMP_CONFIG"
-set_postgres_param "ssl_protocols" "'TLSv1.2,TLSv1.3'" "$TEMP_CONFIG"
-set_postgres_param "ssl_cert_file" "'/etc/postgresql/server.crt'" "$TEMP_CONFIG"
-set_postgres_param "ssl_key_file" "'/etc/postgresql/server.key'" "$TEMP_CONFIG"
-set_postgres_param "ssl_prefer_server_ciphers" "on" "$TEMP_CONFIG"
+# ---------------------------------------------------------------------------
+# postgresql.conf hardening
+# ---------------------------------------------------------------------------
 
-# Network Security
-echo "    [+] Network security..."
+section "1. HARDENING postgresql.conf"
+
+TEMP_CONFIG="$(mktemp)"
+cp "$PG_CONFIG" "$TEMP_CONFIG"
+
+info "Applying compatibility-safe security parameters"
+
+# Network exposure: local machine only.
 set_postgres_param "listen_addresses" "'localhost'" "$TEMP_CONFIG"
-set_postgres_param "max_connections" "100" "$TEMP_CONFIG"
-set_postgres_param "max_wal_senders" "3" "$TEMP_CONFIG"
+
+# Authentication.
 set_postgres_param "password_encryption" "'scram-sha-256'" "$TEMP_CONFIG"
 
-# Logging and Auditing
-echo "    [+] Logging and auditing..."
-set_postgres_param "logging_collector" "on" "$TEMP_CONFIG"
-set_postgres_param "log_directory" "'/var/log/postgresql'" "$TEMP_CONFIG"
-set_postgres_param "log_filename" "'postgresql-%Y-%m-%d_%H%M%S.log'" "$TEMP_CONFIG"
-set_postgres_param "log_truncate_on_rotation" "on" "$TEMP_CONFIG"
-set_postgres_param "log_rotation_age" "'1d'" "$TEMP_CONFIG"
-set_postgres_param "log_rotation_size" "'100MB'" "$TEMP_CONFIG"
-set_postgres_param "log_min_duration_statement" "1000" "$TEMP_CONFIG"
-set_postgres_param "log_min_error_statement" "'NOTICE'" "$TEMP_CONFIG"
-set_postgres_param "log_connections" "on" "$TEMP_CONFIG"
-set_postgres_param "log_disconnections" "on" "$TEMP_CONFIG"
-set_postgres_param "log_duration" "off" "$TEMP_CONFIG"
-set_postgres_param "log_lock_waits" "on" "$TEMP_CONFIG"
-set_postgres_param "log_statement" "'all'" "$TEMP_CONFIG"
-set_postgres_param "log_autovacuum_min_duration" "0" "$TEMP_CONFIG"
+# Connection/session safety.
+set_postgres_param "idle_in_transaction_session_timeout" "'5min'" "$TEMP_CONFIG"
+set_postgres_param "statement_timeout" "0" "$TEMP_CONFIG"
+set_postgres_param "lock_timeout" "'30s'" "$TEMP_CONFIG"
 
-# Connection Timeout and Security
-echo "    [+] Connection timeouts..."
+# TCP keepalive settings supported by PostgreSQL 14 and 16.
 set_postgres_param "tcp_keepalives_idle" "60" "$TEMP_CONFIG"
 set_postgres_param "tcp_keepalives_interval" "30" "$TEMP_CONFIG"
 set_postgres_param "tcp_keepalives_count" "5" "$TEMP_CONFIG"
-set_postgres_param "idle_in_transaction_session_timeout" "300000" "$TEMP_CONFIG"
 
-# Resource Limits
-echo "    [+] Resource limits..."
-set_postgres_param "shared_buffers" "'256MB'" "$TEMP_CONFIG"
-set_postgres_param "effective_cache_size" "'1GB'" "$TEMP_CONFIG"
-set_postgres_param "work_mem" "'4MB'" "$TEMP_CONFIG"
-set_postgres_param "maintenance_work_mem" "'64MB'" "$TEMP_CONFIG"
+# Security/event logging.
+set_postgres_param "logging_collector" "on" "$TEMP_CONFIG"
+set_postgres_param "log_connections" "on" "$TEMP_CONFIG"
+set_postgres_param "log_disconnections" "on" "$TEMP_CONFIG"
+set_postgres_param "log_lock_waits" "on" "$TEMP_CONFIG"
+set_postgres_param "log_min_error_statement" "'ERROR'" "$TEMP_CONFIG"
+set_postgres_param "log_statement" "'ddl'" "$TEMP_CONFIG"
+set_postgres_param "log_min_duration_statement" "1000" "$TEMP_CONFIG"
+set_postgres_param "log_line_prefix" "'%m [%p] %q%u@%d '" "$TEMP_CONFIG"
 
-# Extension Security
-echo "    [+] Extension security..."
-set_postgres_param "shared_preload_libraries" "'pg_stat_statements'" "$TEMP_CONFIG"
-set_postgres_param "extension_blacklist" "''" "$TEMP_CONFIG"
+# Debian/Ubuntu commonly already set log_directory/log_filename appropriately.
+# Preserve package paths instead of forcing /var/log/postgresql into upstream
+# configuration.
 
-# Replace original config
-mv "$TEMP_CONFIG" "$POSTGRES_CONFIG"
-chown "$POSTGRES_USER:$POSTGRES_USER" "$POSTGRES_CONFIG"
-chmod 600 "$POSTGRES_CONFIG"
+# TLS handling:
+# Do not invent certificate paths. If SSL is enabled in the existing cluster,
+# enforce TLS 1.2+ using a parameter supported by PostgreSQL 14 and 16.
+SSL_ENABLED="unknown"
+if cluster_is_online; then
+    SSL_ENABLED="$(sudo -u "$POSTGRES_USER" \
+        "$PG_BIN/psql" -X -d postgres -Atqc "SHOW ssl;" 2>/dev/null || echo unknown)"
+else
+    # Fall back to reading the current config.
+    SSL_ENABLED="$(sed -nE \
+        "s/^[[:space:]]*ssl[[:space:]]*=[[:space:]]*(on|off).*/\1/p" \
+        "$PG_CONFIG" | tail -1)"
+    [[ -n "$SSL_ENABLED" ]] || SSL_ENABLED="unknown"
+fi
 
-echo "[+] postgresql.conf hardened"
+if [[ "$SSL_ENABLED" == "on" ]]; then
+    set_postgres_param "ssl" "on" "$TEMP_CONFIG"
+    set_postgres_param "ssl_min_protocol_version" "'TLSv1.2'" "$TEMP_CONFIG"
+    info "SSL is enabled; minimum protocol set to TLSv1.2"
+else
+    warn "SSL is not currently confirmed as enabled."
+    warn "Certificate/key paths will NOT be fabricated; SSL settings are left unchanged."
+fi
+
+# Intentionally do NOT force:
+#   ssl_protocols               (not a PostgreSQL parameter)
+#   extension_blacklist         (not a core PostgreSQL parameter)
+#   shared_preload_libraries    (can prevent startup if a library is missing)
+#   shared_buffers/work_mem/etc (performance tuning, not generic hardening)
+
+# Install modified config while keeping Debian-style ownership.
+ORIG_OWNER="$(stat -c '%U' "$PG_CONFIG")"
+ORIG_GROUP="$(stat -c '%G' "$PG_CONFIG")"
+ORIG_MODE="$(stat -c '%a' "$PG_CONFIG")"
+
+install -o "$ORIG_OWNER" -g "$ORIG_GROUP" -m "$ORIG_MODE" \
+    "$TEMP_CONFIG" "$PG_CONFIG"
+rm -f "$TEMP_CONFIG"
+
+info "postgresql.conf hardened"
+
+# ---------------------------------------------------------------------------
+# pg_hba.conf hardening
+# ---------------------------------------------------------------------------
 
 section "2. HARDENING pg_hba.conf"
 
-echo "[*] Applying connection security rules..."
+info "Applying localhost-only authentication rules"
 
-# Backup original
-cp "$POSTGRES_HBA" "$POSTGRES_HBA.bak-$(date +%s)"
+HBA_OWNER="$(stat -c '%U' "$PG_HBA")"
+HBA_GROUP="$(stat -c '%G' "$PG_HBA")"
+HBA_MODE="$(stat -c '%a' "$PG_HBA")"
 
-# Create new pg_hba.conf with hardened settings
-cat > "$POSTGRES_HBA" <<'EOF'
+TEMP_HBA="$(mktemp)"
+
+cat > "$TEMP_HBA" <<'EOF'
 # PostgreSQL Client Authentication Configuration
-# ================================================
-
+# Managed by postgres_harden_debian.sh
+#
 # TYPE  DATABASE        USER            ADDRESS                 METHOD
-# Local Unix socket connections - trust only for postgres user
-local   all             postgres                                trust
+
+# Local PostgreSQL administrator:
+# authenticate the postgres OS account using peer credentials.
+local   all             postgres                                peer
+
+# Other local Unix-socket users must authenticate with SCRAM.
 local   all             all                                     scram-sha-256
 
-# IPv4 localhost connections - require password
+# TCP localhost connections require SCRAM.
 host    all             all             127.0.0.1/32            scram-sha-256
-
-# IPv6 localhost connections - require password
 host    all             all             ::1/128                 scram-sha-256
 
-# Deny everything else by default
+# Explicitly reject non-local TCP clients.
 host    all             all             0.0.0.0/0               reject
 host    all             all             ::/0                    reject
 EOF
 
-chown "$POSTGRES_USER:$POSTGRES_USER" "$POSTGRES_HBA"
-chmod 600 "$POSTGRES_HBA"
+install -o "$HBA_OWNER" -g "$HBA_GROUP" -m "$HBA_MODE" \
+    "$TEMP_HBA" "$PG_HBA"
+rm -f "$TEMP_HBA"
 
-echo "[+] pg_hba.conf hardened (only localhost allowed)"
+info "pg_hba.conf hardened"
+info "Remote TCP connections are rejected by default"
 
-section "3. HARDENING FILE PERMISSIONS"
+# ---------------------------------------------------------------------------
+# File permissions
+# ---------------------------------------------------------------------------
 
-echo "[*] Setting restrictive file permissions..."
+section "3. CHECKING FILE PERMISSIONS"
 
-# PostgreSQL data directory
-if [[ -d "$POSTGRES_DATA" ]]; then
-    find "$POSTGRES_DATA" -type d -exec chmod 700 {} \;
-    find "$POSTGRES_DATA" -type f -exec chmod 600 {} \;
-    chown -R "$POSTGRES_USER:$POSTGRES_USER" "$POSTGRES_DATA"
-    echo "[+] Data directory permissions hardened"
+# Do not recursively chmod every file in PGDATA. PostgreSQL manages several
+# files/directories with specific permissions and symlinks/tablespaces may
+# point outside PGDATA.
+
+PGDATA_MODE="$(stat -c '%a' "$PG_DATA")"
+PGDATA_OWNER="$(stat -c '%U' "$PG_DATA")"
+
+if [[ "$PGDATA_OWNER" != "$POSTGRES_USER" ]]; then
+    fail "Data directory owner is '$PGDATA_OWNER', expected '$POSTGRES_USER'"
 fi
 
-# PostgreSQL config directory
-if [[ -d "/etc/postgresql" ]]; then
-    find /etc/postgresql -type d -exec chmod 755 {} \;
-    find /etc/postgresql -type f -exec chmod 600 {} \;
-    chown -R root:"$POSTGRES_USER" /etc/postgresql
-    echo "[+] Config directory permissions hardened"
-fi
+case "$PGDATA_MODE" in
+    700|750)
+        info "Data directory permissions are acceptable: $PGDATA_MODE"
+        ;;
+    *)
+        warn "Data directory mode is $PGDATA_MODE; setting top-level directory to 700"
+        chmod 700 "$PG_DATA"
+        ;;
+esac
 
-# PostgreSQL log directory
-if [[ -d "/var/log/postgresql" ]]; then
-    chmod 700 /var/log/postgresql
-    chown "$POSTGRES_USER:$POSTGRES_USER" /var/log/postgresql
-    echo "[+] Log directory permissions hardened"
-fi
+# PostgreSQL configuration files on Debian/Ubuntu are normally root-owned and
+# readable by the postgres group. Preserve package ownership/modes above rather
+# than recursively changing /etc/postgresql.
+info "Package-managed configuration ownership preserved"
+
+# ---------------------------------------------------------------------------
+# SQL hardening
+# ---------------------------------------------------------------------------
 
 section "4. DATABASE HARDENING VIA SQL"
 
-echo "[*] Executing SQL hardening commands..."
-
-# Check if PostgreSQL is running
-if ! systemctl is-active --quiet postgresql; then
-    echo "[!] WARNING: PostgreSQL is not running. Starting..."
-    systemctl start postgresql
-    sleep 3
+if ! cluster_is_online; then
+    warn "Cluster is not running; attempting to start $PG_VERSION/$PG_CLUSTER"
+    if command -v pg_ctlcluster >/dev/null 2>&1; then
+        pg_ctlcluster "$PG_VERSION" "$PG_CLUSTER" start
+    else
+        systemctl start postgresql
+    fi
 fi
 
-# Execute hardening SQL commands as postgres user
-sudo -u "$POSTGRES_USER" psql <<'SQL'
+cluster_is_online || fail "PostgreSQL cluster could not be started"
 
--- Remove default public access from all databases
-REVOKE ALL ON DATABASE template0 FROM public;
-REVOKE ALL ON DATABASE template1 FROM public;
+info "Applying SQL-level hardening"
 
--- Disable superuser creation for non-root
-ALTER DEFAULT ROLE IN DATABASE postgres SET search_path = public;
-
--- Set strong password requirements
+sudo -u "$POSTGRES_USER" "$PG_BIN/psql" -X -v ON_ERROR_STOP=1 -d postgres <<'SQL'
+-- New/changed passwords will use SCRAM-SHA-256.
 ALTER SYSTEM SET password_encryption = 'scram-sha-256';
 
--- Require SSL for non-local connections (enforced in pg_hba.conf)
-ALTER SYSTEM SET ssl = on;
+-- Prevent PUBLIC from creating arbitrary objects in the public schema of the
+-- postgres maintenance database. Keep USAGE intact to minimize compatibility
+-- problems for existing applications.
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 
--- Apply settings
 SELECT pg_reload_conf();
-
--- Report current settings
-SELECT name, setting FROM pg_settings
-WHERE name IN (
-    'ssl',
-    'password_encryption',
-    'log_connections',
-    'log_disconnections',
-    'log_statement',
-    'logging_collector'
-) ORDER BY name;
-
 SQL
 
-echo "[+] SQL hardening applied"
+info "SQL hardening applied"
 
-section "5. CREATING POSTGRESQL USERS WITH SECURITY"
+# ---------------------------------------------------------------------------
+# Validate configuration
+# ---------------------------------------------------------------------------
 
-echo "[*] Securing default users..."
+section "5. VALIDATING CONFIGURATION"
 
-# Ensure postgres superuser has strong password
-sudo -u "$POSTGRES_USER" psql <<'SQL'
+# PostgreSQL's server binary parses the chosen configuration here without
+# starting a second server.
+if ! sudo -u "$POSTGRES_USER" \
+    "$PG_BIN/postgres" \
+    -D "$PG_DATA" \
+    -C data_directory \
+    -c "config_file=$PG_CONFIG" >/dev/null 2>&1; then
 
--- Check if postgres superuser exists and update
-DO $$ BEGIN
-    IF EXISTS (SELECT FROM pg_user WHERE usename = 'postgres') THEN
-        RAISE NOTICE 'postgres superuser exists - ensure strong password is set';
-        -- Set password using: \password postgres
-    END IF;
-END $$;
-
--- Revoke dangerous default permissions
-REVOKE ALL ON SCHEMA public FROM public;
-REVOKE ALL ON ALL TABLES IN SCHEMA public FROM public;
-REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM public;
-REVOKE ALL ON ALL FUNCTIONS IN SCHEMA public FROM public;
-
--- Grant basic SELECT to authenticated users only (not public)
-GRANT USAGE ON SCHEMA public TO postgres;
-GRANT SELECT ON ALL TABLES IN SCHEMA public TO postgres;
-GRANT SELECT ON ALL SEQUENCES IN SCHEMA public TO postgres;
-GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO postgres;
-
-SQL
-
-echo "[+] Database user permissions hardened"
-
-section "6. RESTART POSTGRESQL"
-
-echo "[*] Validating configuration and restarting PostgreSQL..."
-
-# Validate config
-if sudo -u "$POSTGRES_USER" postgres -C "config_file" >/dev/null 2>&1; then
-    echo "[+] Configuration validation passed"
-else
-    echo "[-] Configuration validation FAILED - rolling back"
-    cp "$BACKUP_DIR/postgresql.conf.backup" "$POSTGRES_CONFIG"
-    cp "$BACKUP_DIR/pg_hba.conf.backup" "$POSTGRES_HBA"
-    systemctl restart postgresql
+    echo "[-] PostgreSQL configuration validation failed" >&2
+    rollback
     exit 1
 fi
 
-# Restart PostgreSQL
-systemctl restart postgresql
+info "postgresql.conf validation passed"
 
-if systemctl is-active --quiet postgresql; then
-    echo "[+] PostgreSQL restarted successfully"
-else
-    echo "[-] PostgreSQL restart FAILED - rolling back"
-    cp "$BACKUP_DIR/postgresql.conf.backup" "$POSTGRES_CONFIG"
-    cp "$BACKUP_DIR/pg_hba.conf.backup" "$POSTGRES_HBA"
-    systemctl restart postgresql
+# PostgreSQL 10+ provides pg_hba_file_rules, which exposes parse errors.
+HBA_ERRORS="$(
+    sudo -u "$POSTGRES_USER" "$PG_BIN/psql" -X -d postgres -Atqc \
+    "SELECT count(*) FROM pg_hba_file_rules WHERE error IS NOT NULL;" \
+    2>/dev/null || echo "unknown"
+)"
+
+if [[ "$HBA_ERRORS" =~ ^[0-9]+$ ]] && (( HBA_ERRORS > 0 )); then
+    echo "[-] pg_hba.conf contains $HBA_ERRORS parsing error(s)" >&2
+    sudo -u "$POSTGRES_USER" "$PG_BIN/psql" -X -d postgres -c \
+        "SELECT line_number, error FROM pg_hba_file_rules WHERE error IS NOT NULL;" || true
+    rollback
     exit 1
 fi
+
+info "pg_hba.conf validation passed"
+
+# ---------------------------------------------------------------------------
+# Restart selected cluster
+# ---------------------------------------------------------------------------
+
+section "6. RESTARTING POSTGRESQL"
+
+if command -v pg_ctlcluster >/dev/null 2>&1; then
+    if ! pg_ctlcluster "$PG_VERSION" "$PG_CLUSTER" restart; then
+        echo "[-] PostgreSQL restart failed" >&2
+        rollback
+        exit 1
+    fi
+else
+    if ! systemctl restart postgresql; then
+        echo "[-] PostgreSQL restart failed" >&2
+        rollback
+        exit 1
+    fi
+fi
+
+if ! cluster_is_online; then
+    echo "[-] PostgreSQL did not return online after restart" >&2
+    rollback
+    exit 1
+fi
+
+info "PostgreSQL $PG_VERSION/$PG_CLUSTER restarted successfully"
+
+# ---------------------------------------------------------------------------
+# Verification
+# ---------------------------------------------------------------------------
 
 section "7. VERIFICATION"
 
-echo "[*] PostgreSQL Security Hardening Verification:"
+echo "Cluster:"
+pg_lsclusters "$PG_VERSION" "$PG_CLUSTER"
 echo
 
-echo "Configuration Settings:"
-sudo -u "$POSTGRES_USER" psql -c "
-SELECT
-    CASE name
-        WHEN 'ssl' THEN '[SSL]'
-        WHEN 'password_encryption' THEN '[PASSWORD]'
-        WHEN 'log_connections' THEN '[LOGGING]'
-        WHEN 'log_statement' THEN '[LOGGING]'
-        ELSE '[OTHER]'
-    END as category,
-    name,
-    setting
+echo "Configuration:"
+sudo -u "$POSTGRES_USER" "$PG_BIN/psql" -X -d postgres -P pager=off -c "
+SELECT name, setting
 FROM pg_settings
 WHERE name IN (
+    'listen_addresses',
     'ssl',
-    'ssl_protocols',
+    'ssl_min_protocol_version',
     'password_encryption',
     'log_connections',
     'log_disconnections',
     'log_statement',
-    'listen_addresses',
-    'logging_collector'
+    'log_min_duration_statement',
+    'idle_in_transaction_session_timeout',
+    'lock_timeout'
 )
-ORDER BY category, name;
-" || echo "Could not connect to PostgreSQL"
+ORDER BY name;
+"
 
 echo
-echo "Connection Rules (pg_hba.conf):"
-head -20 "$POSTGRES_HBA"
+echo "Authentication rules:"
+grep -Ev '^[[:space:]]*(#|$)' "$PG_HBA"
 
 echo
-echo "File Permissions:"
-echo "  postgresql.conf:"
-ls -la "$POSTGRES_CONFIG" | awk '{print "    " $0}'
-
-echo "  pg_hba.conf:"
-ls -la "$POSTGRES_HBA" | awk '{print "    " $0}'
+echo "Config files:"
+ls -l "$PG_CONFIG" "$PG_HBA"
 
 echo
-echo "PostgreSQL Service Status:"
-systemctl status postgresql --no-pager | head -5
+echo "Listening sockets:"
+ss -ltnp 2>/dev/null | grep -E '(:5432|postgres)' || \
+    warn "No PostgreSQL TCP listener shown (Unix socket access may still be active)"
+
+# ---------------------------------------------------------------------------
+# Summary
+# ---------------------------------------------------------------------------
 
 section "SUMMARY"
 
-echo "[+] PostgreSQL hardening complete!"
+info "PostgreSQL hardening complete"
 echo
-echo "Configurations Applied:"
-echo "  ✓ SSL/TLS enforced (TLSv1.2+)"
-echo "  ✓ SCRAM-SHA-256 password encryption"
-echo "  ✓ Localhost-only connections by default"
-echo "  ✓ Comprehensive logging enabled"
-echo "  ✓ Connection timeouts configured"
-echo "  ✓ File permissions restricted (600)"
-echo "  ✓ Default public access revoked"
+echo "Target cluster: $PG_VERSION/$PG_CLUSTER"
+echo "Backup:         $BACKUP_DIR"
 echo
-echo "Backup Location: $BACKUP_DIR"
+echo "Applied:"
+echo "  ✓ PostgreSQL cluster detected using Debian/Ubuntu tooling"
+echo "  ✓ Localhost-only TCP listening"
+echo "  ✓ SCRAM-SHA-256 password encryption/authentication"
+echo "  ✓ peer authentication retained for local postgres administrator"
+echo "  ✓ Non-local TCP connections explicitly rejected"
+echo "  ✓ Security-focused connection/DDL/slow-query logging"
+echo "  ✓ TLS 1.2 minimum when SSL was already enabled"
+echo "  ✓ Package-managed config ownership preserved"
+echo "  ✓ Configuration validated before final restart"
 echo
-echo "IMPORTANT - Manual Actions Required:"
-echo "  1. Set strong password for postgres superuser:"
-echo "     sudo -u postgres psql -c \"\\password postgres\""
-echo "  2. Create restricted application users:"
-echo "     CREATE ROLE app_user WITH LOGIN PASSWORD 'strong_password';"
-echo "     GRANT CONNECT ON DATABASE appdb TO app_user;"
-echo "  3. Generate SSL certificate if not present:"
-echo "     openssl req -new -x509 -days 365 -nodes -out /etc/postgresql/server.crt -keyout /etc/postgresql/server.key"
-echo "  4. Review and adjust listen_addresses in postgresql.conf if remote access needed:"
-echo "     listen_addresses = 'localhost,192.168.x.x'  # Specific IPs only"
+echo "Not forced:"
+echo "  • SSL certificate paths (must match your real certificate setup)"
+echo "  • Performance settings such as shared_buffers/work_mem"
+echo "  • shared_preload_libraries/extensions"
+echo "  • Recursive chmod/chown of PostgreSQL's entire data tree"
 echo
-echo "Verification Commands:"
-echo "  psql -U postgres -c \"SELECT version();\""
-echo "  tail -20 /var/log/postgresql/postgresql-*.log"
-echo "  ps aux | grep postgres"
+echo "Useful checks:"
+echo "  sudo -u postgres $PG_BIN/psql -c 'SHOW config_file;'"
+echo "  sudo -u postgres $PG_BIN/psql -c 'SHOW hba_file;'"
+echo "  sudo -u postgres $PG_BIN/psql -c 'SHOW data_directory;'"
+echo "  pg_lsclusters"
+echo
+echo "If an application connects using a database role, make sure that role has a"
+echo "SCRAM password before relying on the new pg_hba.conf rules:"
+echo "  sudo -u postgres $PG_BIN/psql"
+echo "  \\password your_role"
