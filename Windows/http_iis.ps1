@@ -9,11 +9,17 @@
 - Detects IIS version
 - Creates IIS configuration backups
 - Hardens HTTP/HTTPS websites
-- Does NOT configure IIS FTP
+- Does NOT configure IIS FTP sites
+- Removes IIS FTP Server role/feature when enabled below
 - Skips unsupported settings
 - Removes WebDAV
 - Disables directory browsing
 - Uses Custom IIS error pages
+- Sets IIS log rollover to Hourly
+- Blocks unlisted file-name extensions
+- Forces Anonymous Authentication to use IUSR
+- Requires SSL on ASP.NET cookies
+- Disables ASP.NET session-state compression
 - Blocks double-encoded URLs
 - Blocks HTTP TRACE
 - Enables full HTTP logging
@@ -59,6 +65,17 @@ $RemoveUnexpectedModules = $false
 # FALSE is safer.
 # Removing all extension rules can break legitimate web apps.
 $ClearFileExtensionRules = $false
+
+# Screenshot/scoring requirement:
+# Block file-name extensions unless explicitly allowed.
+# WARNING: this can break an application that depends on extensions
+# not already present in Request Filtering's allowed list.
+$BlockUnlistedFileExtensions = $true
+
+# Screenshot/scoring requirement:
+# Remove IIS FTP Server. Set FALSE if the competition README
+# explicitly requires FTP to be hosted by IIS.
+$RemoveIISFTPServer = $true
 
 
 # ============================================================
@@ -490,6 +507,26 @@ Set-IISSafe `
     -Value $true
 
 
+# Require SSL for ASP.NET cookies.
+# Screenshot/scoring requirement: requiresSSL="true".
+
+Set-IISSafe `
+    -PSPath "MACHINE/WEBROOT" `
+    -Filter "system.web/httpCookies" `
+    -Name "requireSSL" `
+    -Value $true
+
+
+# Disable ASP.NET session-state compression.
+# Screenshot/scoring requirement: compressionEnabled="false".
+
+Set-IISSafe `
+    -PSPath "MACHINE/WEBROOT" `
+    -Filter "system.web/sessionState" `
+    -Name "compressionEnabled" `
+    -Value $false
+
+
 # ASP.NET Retail Mode.
 
 Set-IISSafe `
@@ -637,6 +674,125 @@ if (
 
 
 # ============================================================
+# REMOVE IIS FTP SERVER
+#
+# Screenshot/scoring requirement:
+# FTP over IIS is uninstalled.
+#
+# This does NOT touch third-party FTP servers.
+# ============================================================
+
+Section "Removing IIS FTP Server"
+
+if ($RemoveIISFTPServer) {
+
+    $FTPFeatureHandled = $false
+
+
+    # Windows Server feature path.
+
+    if (
+        Get-Command `
+            Get-WindowsFeature `
+            -ErrorAction SilentlyContinue
+    ) {
+
+        try {
+
+            $FTPFeature = Get-WindowsFeature `
+                Web-Ftp-Server `
+                -ErrorAction SilentlyContinue
+
+
+            if (
+                $FTPFeature -and
+                $FTPFeature.Installed
+            ) {
+
+                Uninstall-WindowsFeature `
+                    Web-Ftp-Server `
+                    -ErrorAction Stop |
+                    Out-Null
+
+
+                OK "IIS FTP Server role service removed"
+            }
+            else {
+
+                OK "IIS FTP Server role service is not installed"
+            }
+
+
+            $FTPFeatureHandled = $true
+
+        }
+        catch {
+
+            WARN "Could not check/remove the IIS FTP Server role service"
+        }
+    }
+
+
+    # Windows client / optional-feature path.
+
+    if (
+        -not $FTPFeatureHandled -and
+        (
+            Get-Command `
+                Get-WindowsOptionalFeature `
+                -ErrorAction SilentlyContinue
+        )
+    ) {
+
+        $FTPOptionalFeatures = @(
+
+            "IIS-FTPServer",
+            "IIS-FTPSvc",
+            "IIS-FTPExtensibility"
+        )
+
+
+        foreach ($FeatureName in $FTPOptionalFeatures) {
+
+            try {
+
+                $Feature = Get-WindowsOptionalFeature `
+                    -Online `
+                    -FeatureName $FeatureName `
+                    -ErrorAction SilentlyContinue
+
+
+                if (
+                    $Feature -and
+                    $Feature.State -eq "Enabled"
+                ) {
+
+                    Disable-WindowsOptionalFeature `
+                        -Online `
+                        -FeatureName $FeatureName `
+                        -NoRestart `
+                        -ErrorAction Stop |
+                        Out-Null
+
+
+                    OK "$FeatureName disabled"
+                }
+            }
+            catch {
+
+                SKIP "$FeatureName unavailable or could not be disabled"
+            }
+        }
+    }
+
+}
+else {
+
+    SKIP "IIS FTP Server removal disabled by option"
+}
+
+
+# ============================================================
 # HTTP LOGGING
 # ============================================================
 
@@ -655,6 +811,36 @@ Set-IISSafe `
     -Filter "system.applicationHost/sites/siteDefaults/logFile" `
     -Name "logFormat" `
     -Value "W3C"
+
+
+# Roll IIS log files every hour.
+# Screenshot/scoring requirement: Log File Rollover -> Hourly.
+
+Set-IISSafe `
+    -Filter "system.applicationHost/sites/siteDefaults/logFile" `
+    -Name "period" `
+    -Value "Hourly"
+
+
+foreach ($Site in $Sites) {
+
+    try {
+
+        Set-ItemProperty `
+            "IIS:\Sites\$($Site.Name)" `
+            -Name logFile.period `
+            -Value "Hourly" `
+            -ErrorAction Stop
+
+
+        OK "$($Site.Name): log rollover = Hourly"
+
+    }
+    catch {
+
+        SKIP "$($Site.Name): hourly log rollover unavailable"
+    }
+}
 
 
 # Log requests.
@@ -703,6 +889,19 @@ foreach ($Site in $Sites) {
         -Name "enabled" `
         -Value $EnableAnonymousAuthentication `
         -Location $Site.Name
+
+
+    if ($EnableAnonymousAuthentication) {
+
+        # Use the built-in low-privilege IIS anonymous identity,
+        # not a named/privileged local account.
+
+        Set-IISSafe `
+            -Filter "system.webServer/security/authentication/anonymousAuthentication" `
+            -Name "userName" `
+            -Value "IUSR" `
+            -Location $Site.Name
+    }
 
 
     Set-IISSafe `
@@ -796,6 +995,35 @@ Set-IISSafe `
     -Filter "system.webServer/security/requestFiltering" `
     -Name "removeServerHeader" `
     -Value $true
+
+
+# Block unlisted file-name extensions.
+# IIS Manager:
+# Request Filtering -> Edit Feature Settings ->
+# uncheck "Allow unlisted file name extensions".
+
+if ($BlockUnlistedFileExtensions) {
+
+    Set-IISSafe `
+        -Filter "system.webServer/security/requestFiltering/fileExtensions" `
+        -Name "allowUnlisted" `
+        -Value $false
+
+
+    foreach ($Site in $Sites) {
+
+        Set-IISSafe `
+            -Filter "system.webServer/security/requestFiltering/fileExtensions" `
+            -Name "allowUnlisted" `
+            -Value $false `
+            -Location $Site.Name
+    }
+
+}
+else {
+
+    SKIP "Blocking of unlisted file-name extensions disabled by option"
+}
 
 
 # ============================================================
@@ -1271,6 +1499,76 @@ foreach ($Path in $WebRootPaths) {
 
 
 # ============================================================
+# INETPUB ACL VERIFICATION
+#
+# The screenshot says inetpub must have the "correct permissions"
+# but does not provide the exact FQ3 ACL. Therefore this script
+# removes the obvious Everyone grant above and audits for broad
+# Write/Modify permissions without inventing an application-specific ACL.
+# ============================================================
+
+Section "Verifying Inetpub ACLs"
+
+foreach ($Path in $WebRootPaths) {
+
+    if (-not (Test-Path $Path)) {
+
+        continue
+    }
+
+
+    try {
+
+        $ACL = Get-Acl `
+            -LiteralPath $Path
+
+
+        $BroadWritable = @(
+            $ACL.Access |
+            Where-Object {
+
+                $_.AccessControlType -eq "Allow" -and
+
+                (
+                    $_.IdentityReference.Value -eq "Everyone" -or
+                    $_.IdentityReference.Value -eq "BUILTIN\Users" -or
+                    $_.IdentityReference.Value -eq `
+                        "NT AUTHORITY\Authenticated Users"
+                ) -and
+
+                (
+                    $_.FileSystemRights.ToString() -match `
+                        "FullControl|Modify|Write|ChangePermissions|TakeOwnership"
+                )
+            }
+        )
+
+
+        if ($BroadWritable.Count -eq 0) {
+
+            OK "$Path has no obvious broad Write/Modify ACL"
+        }
+        else {
+
+            WARN "$Path still has broad writable permissions:"
+
+            $BroadWritable |
+                Format-Table `
+                    IdentityReference,
+                    FileSystemRights,
+                    IsInherited `
+                    -AutoSize
+        }
+
+    }
+    catch {
+
+        WARN "Could not verify ACL for $Path"
+    }
+}
+
+
+# ============================================================
 # IIS SYSTEM DIRECTORY PERMISSIONS
 #
 # Requirement:
@@ -1541,6 +1839,114 @@ catch {
 
 
 # ------------------------------------------------------------
+# Hourly Logging
+# ------------------------------------------------------------
+
+Write-Host ""
+Write-Host "Log Rollover:" `
+    -ForegroundColor Cyan
+
+try {
+
+    Get-WebConfigurationProperty `
+        -PSPath "MACHINE/WEBROOT/APPHOST" `
+        -Filter "system.applicationHost/sites/siteDefaults/logFile" `
+        -Name "period" |
+        Select-Object Value
+
+}
+catch {}
+
+
+# ------------------------------------------------------------
+# Anonymous Authentication Identity
+# ------------------------------------------------------------
+
+Write-Host ""
+Write-Host "Anonymous Authentication Identities:" `
+    -ForegroundColor Cyan
+
+foreach ($Site in $Sites) {
+
+    try {
+
+        $AnonEnabled = (
+            Get-WebConfigurationProperty `
+                -PSPath "MACHINE/WEBROOT/APPHOST" `
+                -Location $Site.Name `
+                -Filter "system.webServer/security/authentication/anonymousAuthentication" `
+                -Name "enabled"
+        ).Value
+
+
+        $AnonUser = (
+            Get-WebConfigurationProperty `
+                -PSPath "MACHINE/WEBROOT/APPHOST" `
+                -Location $Site.Name `
+                -Filter "system.webServer/security/authentication/anonymousAuthentication" `
+                -Name "userName"
+        ).Value
+
+
+        [PSCustomObject]@{
+            Site     = $Site.Name
+            Enabled  = $AnonEnabled
+            UserName = $AnonUser
+        }
+
+    }
+    catch {}
+}
+
+
+# ------------------------------------------------------------
+# Request Filtering File Extensions
+# ------------------------------------------------------------
+
+Write-Host ""
+Write-Host "Allow Unlisted File Extensions:" `
+    -ForegroundColor Cyan
+
+try {
+
+    Get-WebConfigurationProperty `
+        -PSPath "MACHINE/WEBROOT/APPHOST" `
+        -Filter "system.webServer/security/requestFiltering/fileExtensions" `
+        -Name "allowUnlisted" |
+        Select-Object Value
+
+}
+catch {}
+
+
+# ------------------------------------------------------------
+# ASP.NET Cookie / Session Security
+# ------------------------------------------------------------
+
+Write-Host ""
+Write-Host "ASP.NET Cookie / Session Security:" `
+    -ForegroundColor Cyan
+
+try {
+
+    Get-WebConfigurationProperty `
+        -PSPath "MACHINE/WEBROOT" `
+        -Filter "system.web/httpCookies" `
+        -Name "requireSSL" |
+        Select-Object Value
+
+
+    Get-WebConfigurationProperty `
+        -PSPath "MACHINE/WEBROOT" `
+        -Filter "system.web/sessionState" `
+        -Name "compressionEnabled" |
+        Select-Object Value
+
+}
+catch {}
+
+
+# ------------------------------------------------------------
 # Headers
 # ------------------------------------------------------------
 
@@ -1638,15 +2044,24 @@ Write-Host "VERIFY:" `
     -ForegroundColor Yellow
 
 Write-Host "1. WebDAV is removed."
-Write-Host "2. Directory Browsing = False."
-Write-Host "3. Error Mode = Custom."
-Write-Host "4. allowDoubleEscaping = False."
-Write-Host "5. X-Frame-Options = DENY."
-Write-Host "6. dontLog = False."
-Write-Host "7. selectiveLogging = LogAll."
-Write-Host "8. Concurrent Requests = 10 if Dynamic IP Restrictions exists."
-Write-Host "9. C:\Windows\System32\inetsrv has no broad Write/Modify permissions."
-Write-Host "10. Test every HTTP/HTTPS website."
+Write-Host "2. IIS FTP Server is removed unless disabled by option."
+Write-Host "3. Directory Browsing = False."
+Write-Host "4. Error Mode = Custom."
+Write-Host "5. IIS log rollover = Hourly."
+Write-Host "6. Anonymous Authentication uses IUSR."
+Write-Host "7. Request Filtering allowUnlisted = False."
+Write-Host "8. Maximum URL length = 4096."
+Write-Host "9. ASP.NET httpCookies requireSSL = True."
+Write-Host "10. ASP.NET sessionState compressionEnabled = False."
+Write-Host "11. ASP.NET deployment retail = True."
+Write-Host "12. Application pools use ApplicationPoolIdentity."
+Write-Host "13. allowDoubleEscaping = False."
+Write-Host "14. X-Frame-Options = DENY."
+Write-Host "15. dontLog = False and selectiveLogging = LogAll."
+Write-Host "16. Concurrent Requests = 10 if Dynamic IP Restrictions exists."
+Write-Host "17. C:\inetpub paths have no obvious broad Write/Modify permissions."
+Write-Host "18. C:\Windows\System32\inetsrv has no broad Write/Modify permissions."
+Write-Host "19. Test every HTTP/HTTPS website."
 
 
 Write-Host ""
