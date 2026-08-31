@@ -63,7 +63,7 @@ param(
 $ErrorActionPreference = 'Continue'
 $ProgressPreference    = 'Continue'
 $sw = [Diagnostics.Stopwatch]::StartNew()
-$recentCutoffUtc = if ($RecentDays -gt 0) { (Get-Date).ToUniversalTime().AddDays(-[Math]::Abs($RecentDays)) } else { $null }
+$recentCutoffUtc = if ($RecentDays -gt 0) { (Get-Date).ToUniversalTime().AddDays(-[double]$RecentDays) } else { $null }
 
 # Signature check is included whenever hashing is on - both read the file
 # once and the data is needed together on the compare side.

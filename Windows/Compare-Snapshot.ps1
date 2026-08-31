@@ -84,16 +84,41 @@ param(
     [switch]$Hash,              # passthrough to the collector
     [switch]$HeuristicsOnly,
     [switch]$Force,             # proceed on edition/install-type mismatch
+    [switch]$SkipCollection,    # skip snapshot collection, reuse existing snapshot
     [int]$RecentDays = 365      # only compare files created or modified within this many days
 )
 
+$ScriptVersion = "2.2.3"  # Windows PowerShell 5.1-safe generic-list export
+Write-Host "════════════════════════════════════════════════════════" -ForegroundColor Cyan
+Write-Host "Compare-Snapshot.ps1 v$ScriptVersion" -ForegroundColor Green
+Write-Host "════════════════════════════════════════════════════════" -ForegroundColor Cyan
+
 $ErrorActionPreference = 'Stop'
-$sw = [Diagnostics.Stopwatch]::StartNew()
-$scriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
+
+try {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+} catch {
+    Write-Host "[ERROR] Stopwatch failed: $_" -ForegroundColor Red
+    throw
+}
+
+try {
+    $scriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
+} catch {
+    Write-Host "[ERROR] scriptDir failed: $_" -ForegroundColor Red
+    throw
+}
 
 function Say  ($m,$c='Gray') { Write-Host $m -ForegroundColor $c }
 function Head ($m) { Write-Host ""; Write-Host "=== $m ===" -ForegroundColor Cyan }
-$report = New-Object System.Collections.Generic.List[string]
+
+try {
+    $report = New-Object System.Collections.Generic.List[string]
+} catch {
+    Write-Host "[ERROR] Report list failed: $_" -ForegroundColor Red
+    throw
+}
+
 function Log-Report ($s) { $report.Add($s); Write-Host $s }
 
 # ===========================================================================
@@ -154,16 +179,33 @@ if ($PSCmdlet.ParameterSetName -eq 'Import') {
 # ===========================================================================
 # COLLECT
 # ===========================================================================
-if (-not $OutDir) { $OutDir = Join-Path $scriptDir "triage-$env:COMPUTERNAME-$(Get-Date -Format yyyyMMdd-HHmmss)" }
+try {
+    if (-not $OutDir) { $OutDir = Join-Path $scriptDir "triage-$env:COMPUTERNAME-$(Get-Date -Format yyyyMMdd-HHmmss)" }
+} catch {
+    Write-Host "[ERROR] OutDir setup failed: $_" -ForegroundColor Red
+    throw
+}
 $null = New-Item -ItemType Directory -Force -Path $OutDir
 
-if ($Collect) {
+if ($Collect -and -not $SkipCollection) {
     Head "Collecting snapshot"
     $collector = Join-Path $scriptDir 'Collect-Snapshot.ps1'
     if (-not (Test-Path $collector)) { throw "Collect-Snapshot.ps1 not found in $scriptDir" }
     $Suspect = Join-Path $OutDir 'snapshot'
-    & $collector -OutDir $Suspect -Label 'suspect' -Hash:$Hash -RecentDays $RecentDays
+
+    try {
+        & $collector -OutDir $Suspect -Label 'suspect' -Hash:$Hash -RecentDays $RecentDays
+    } catch {
+        Write-Host "[ERROR] Collector call failed: $_" -ForegroundColor Red
+        throw
+    }
+
     if (-not (Test-Path (Join-Path $Suspect 'manifest.csv'))) { throw "Collection failed - no manifest produced." }
+}
+elseif ($Collect -and $SkipCollection) {
+    Head "Skipping snapshot collection (reusing existing)"
+    $Suspect = Join-Path $OutDir 'snapshot'
+    if (-not (Test-Path (Join-Path $Suspect 'manifest.csv'))) { throw "No existing snapshot found at $Suspect" }
 }
 if (-not $Suspect) { throw "Specify -Suspect <folder> or use -Collect." }
 $ms = Import-Csv (Join-Path $Suspect 'manifest.csv')
@@ -395,7 +437,7 @@ function Get-ProhibitedScore {
         $score += 35; $tags.Add('preview-content')
     }
 
-    return [pscustomobject]@{ Score = [Math]::Min(100, $score); Tags = ($tags -join ',') }
+    return [pscustomobject]@{ Score = [int][Math]::Min(100, $score); Tags = ($tags -join ',') }
 }
 
 function Get-RiskLevel {
@@ -451,7 +493,7 @@ function Write-Report {
     if (-not $Rows -or $Rows.Count -eq 0) {
         $lines.Add("  (no findings)")
     } else {
-        $shown = [Math]::Min($Rows.Count, $Limit)
+        $shown = [Math]::Min([int]$Rows.Count, [int]$Limit)
         for ($i = 0; $i -lt $shown; $i++) {
             $lines.Add("  " + (& $Fmt $Rows[$i]))
             $lines.Add("")
@@ -629,7 +671,7 @@ function Is-PatchNoise([string]$path, [string]$hashSus) {
 $addHi=New-Object System.Collections.Generic.List[object]
 $chgHi=New-Object System.Collections.Generic.List[object]
 $svc=@(); $sdll=@(); $tsk=@(); $aut=@(); $usr=@(); $grp=@(); $lsn=@(); $shr=@(); $drv=@()
-$recentCutoff = (Get-Date).ToUniversalTime().AddDays(-[Math]::Abs($RecentDays)).ToString('o')
+$recentCutoff = (Get-Date).ToUniversalTime().AddDays(-[double]$RecentDays).ToString('o')
 
 function Test-RecentFileRow($row) {
     if ($RecentDays -le 0) { return $true }
@@ -648,7 +690,7 @@ function Load-FileInventory([string]$path) {
 
 function Get-DiffKey($row, [string[]]$Key) {
     if ($Key.Count -eq 1) { return [string]$row.PSObject.Properties[$Key[0]].Value }
-    $parts = New-Object string[] $Key.Count
+    $parts = New-Object string[] ([int]$Key.Count)
     for ($i = 0; $i -lt $Key.Count; $i++) {
         $parts[$i] = [string]$row.PSObject.Properties[$Key[$i]].Value
     }
@@ -783,9 +825,9 @@ if (-not $HeuristicsOnly) {
         Say ("  Patch-drift filter suppressed {0:n0} low-signal rows ({1} path filter, catroot L2, exe-focus L3)" -f $patchCleared, $(if($CatrootHashes){"+ $($CatrootHashes.Count) catalog hashes"}else{"only"})) 'Yellow'
     }
 
-    $added   | Sort-Object @{e={$_.LowSignal};Descending=$true}, @{e={$_.RiskScore};Descending=$true} | Export-Csv (Join-Path $OutDir 'files_added.csv')   -NoTypeInformation -Encoding UTF8
-    $removed | Sort-Object @{e={$_.LowSignal};Descending=$true}, @{e={$_.RiskScore};Descending=$true} | Export-Csv (Join-Path $OutDir 'files_removed.csv') -NoTypeInformation -Encoding UTF8
-    $changed | Sort-Object @{e={$_.LowSignal};Descending=$true}, @{e={$_.RiskScore};Descending=$true} | Export-Csv (Join-Path $OutDir 'files_changed.csv') -NoTypeInformation -Encoding UTF8
+    $added   | Sort-Object @{e={$_.LowSignal};Descending=$true}, @{e={[int]$_.RiskScore};Descending=$true} | Export-Csv (Join-Path $OutDir 'files_added.csv')   -NoTypeInformation -Encoding UTF8
+    $removed | Sort-Object @{e={$_.LowSignal};Descending=$true}, @{e={[int]$_.RiskScore};Descending=$true} | Export-Csv (Join-Path $OutDir 'files_removed.csv') -NoTypeInformation -Encoding UTF8
+    $changed | Sort-Object @{e={$_.LowSignal};Descending=$true}, @{e={[int]$_.RiskScore};Descending=$true} | Export-Csv (Join-Path $OutDir 'files_changed.csv') -NoTypeInformation -Encoding UTF8
 
     $svc  = Diff-Csv 'services.csv'     @('Name')                     'services_diff.csv'
     $sdll = Diff-Csv 'servicedlls.csv'  @('Service')                  'servicedlls_diff.csv'
@@ -1018,20 +1060,26 @@ if (-not $HeuristicsOnly) {
     })
 
     Write-Report 'files-added-executables-unsigned' 'Added Executables - Unsigned or Unknown Signature (HIGH PRIORITY)' `
-        @($addedExeUnsigned | Sort-Object @{e={$_.RiskScore};Descending=$true}) `
+        @($addedExeUnsigned | Sort-Object @{e={[int]$_.RiskScore};Descending=$true}) `
         'read first - unsigned files are the primary indicator of planted code' `
         { param($x)
             $sigLine = if ($x.Signed) { $x.Signed } else { '(signature not collected - rerun with -Hash)' }
             "[$($x.RiskLevel):$($x.RiskScore)] $($x.Path)`n  Size   : $($x.Size) bytes`n  Created: $($x.Created)`n  Written: $($x.Written)`n  Attr   : $($x.Attr)`n  Signed : $sigLine`n  SHA256 : $(if($x.Sha256){$x.Sha256}else{'(not hashed)'})"
         }
 
+try {
     Write-Report 'files-added-executables-signed' 'Added Executables - Valid Authenticode Signature (lower priority)' `
-        $addedExeSigned `
-        'signed by trusted publisher - still review if path is unusual' `
-        { param($x)
-            "$($x.Path)`n  Size   : $($x.Size) bytes`n  Written: $($x.Written)`n  SHA256 : $(if($x.Sha256){$x.Sha256}else{'(not hashed)'})"
-        } `
-        -Limit 2000
+            @($addedExeSigned) `
+            'signed by trusted publisher - still review if path is unusual' `
+            { param($x)
+                "$($x.Path)`n  Size   : $($x.Size) bytes`n  Written: $($x.Written)`n  SHA256 : $(if($x.Sha256){$x.Sha256}else{'(not hashed)'})"
+            } `
+            -Limit ([int]2000)
+} catch {
+    Write-Host "[ERROR] files-added-executables-signed failed: $_" -ForegroundColor Red
+    Write-Host "[ERROR] Exception: $($_.Exception)" -ForegroundColor Red
+    throw
+}
 
     # v2: PROHIBITED CONTENT - scored on content and type-vs-location rather
     # than on executability, and reported first. Under the old extension table
@@ -1039,10 +1087,22 @@ if (-not $HeuristicsOnly) {
     # an unsorted report, between two EdgeWebView locale paks.
     $prohibited = New-Object System.Collections.Generic.List[object]
     foreach ($cand in @($addHi | Where-Object { $_.Type -eq 'F' })) {
-        $pr = Get-ProhibitedScore $cand
+        try {
+            $pr = Get-ProhibitedScore $cand
+        } catch {
+            Write-Host "[ERROR] Get-ProhibitedScore failed: $_" -ForegroundColor Red
+            throw
+        }
+
         if ($pr.Score -ge 20) {
-            $cand | Add-Member -NotePropertyName ProhScore -NotePropertyValue $pr.Score -Force
-            $cand | Add-Member -NotePropertyName ProhTags  -NotePropertyValue $pr.Tags  -Force
+            try {
+                $cand | Add-Member -NotePropertyName ProhScore -NotePropertyValue ([int]$pr.Score) -Force
+                $cand | Add-Member -NotePropertyName ProhTags  -NotePropertyValue ([string]$pr.Tags)  -Force
+            } catch {
+                Write-Host "[ERROR] Add-Member failed: $_" -ForegroundColor Red
+                throw
+            }
+
             # let it carry into the quick-scan top findings too
             if ($pr.Score -gt [int]$cand.RiskScore) {
                 $cand | Add-Member -NotePropertyName RiskScore -NotePropertyValue $pr.Score -Force
@@ -1051,17 +1111,30 @@ if (-not $HeuristicsOnly) {
             $prohibited.Add($cand)
         }
     }
-    @($prohibited) | Sort-Object @{e={$_.ProhScore};Descending=$true} |
-        Export-Csv (Join-Path $OutDir 'files_prohibited.csv') -NoTypeInformation -Encoding UTF8
+    try {
+        if ($prohibited.Count -gt 0) {
+            # Do not wrap a generic List[object] directly in @(...). Windows
+            # PowerShell 5.1 can fail that conversion with ArgumentException:
+            # "Argument types do not match". Piping enumerates it safely.
+            $prohibited | Sort-Object -Property @{Expression={[int]$_.ProhScore}; Descending=$true} |
+                Export-Csv (Join-Path $OutDir 'files_prohibited.csv') -NoTypeInformation -Encoding UTF8
+        } else {
+            @() | Export-Csv (Join-Path $OutDir 'files_prohibited.csv') -NoTypeInformation -Encoding UTF8
+        }
+    } catch {
+        Write-Host "[ERROR] Prohibited export failed: $_" -ForegroundColor Red
+        Write-Host "[ERROR] Exception type: $($_.Exception.GetType().FullName)" -ForegroundColor Red
+        throw
+    }
 
     Write-Report 'files-prohibited' 'PROHIBITED / ANOMALOUS CONTENT (READ FIRST)' `
-        @($prohibited | Sort-Object @{e={$_.ProhScore};Descending=$true}) `
+        @($prohibited | Sort-Object @{e={[int]$_.ProhScore};Descending=$true}) `
         'candidates - confirm against the README before deleting' `
         { param($x)
             $pv = if ($x.Preview) { "`n  Preview: $($x.Preview)" } else { '' }
             "[$($x.ProhScore)] $($x.Path)`n  Tags   : $($x.ProhTags)`n  Size   : $($x.Size) bytes  Attr: $($x.Attr)  Written: $($x.Written)$pv"
         } `
-        -Limit 500
+        -Limit ([int]500)
 
     # Suspicious non-exe additions - data files outside known app directories
     # v2: this call previously passed the array unsorted, so ordering was raw
@@ -1073,14 +1146,14 @@ if (-not $HeuristicsOnly) {
             $pv = if ($x.Preview) { "`n  Preview: $($x.Preview)" } else { '' }
             "[$($x.RiskScore)] $($x.Path)`n  Size: $($x.Size) bytes  Attr: $($x.Attr)  Written: $($x.Written)$pv"
         } `
-        -Limit 2000
+        -Limit ([int]2000)
 
     # App-noise non-exe additions - Steam/Edge/Chrome image assets etc
     Write-Report 'files-added-other' 'Added Non-Executable Files (app directories - likely noise)' `
         $addedNonExeAppNoise `
         'Steam/Edge/Chrome assets - usually safe' `
         { param($x) "$($x.Path)`n  Size: $($x.Size) bytes  Attr: $($x.Attr)  Written: $($x.Written)" } `
-        -Limit 2000
+        -Limit ([int]2000)
 
     Write-Report 'files-added-dirs' 'Added Directories (high-signal paths)' `
         @($addHi | Where-Object { $_.Type -eq 'D' }) `
@@ -1093,7 +1166,7 @@ if (-not $HeuristicsOnly) {
         { param($x) "$($x.Path)`n  Size: $($x.Size) bytes  Attr: $($x.Attr)  Written: $($x.Written)" }
 
     Write-Report 'files-modified-content' 'Modified Files - Content Changed (SIZE or HASH)' `
-        @($chgHi | Where-Object { $_.Delta -match 'HASH|SIZE' } | Sort-Object @{e={$_.RiskScore};Descending=$true}) `
+        @($chgHi | Where-Object { $_.Delta -match 'HASH|SIZE' } | Sort-Object @{e={[int]$_.RiskScore};Descending=$true}) `
         'replaced-in-place binaries' `
         { param($x)
             "[$($x.RiskLevel):$($x.RiskScore)] $($x.Path)`n  Delta    : $($x.Delta)`n  Size     : $($x.SizeClean) -> $($x.SizeSus)`n  HashClean: $($x.HashClean)`n  HashSus  : $($x.HashSus)"
@@ -1266,7 +1339,7 @@ $correlated = @(
             }
         }
     }
-) | Sort-Object @{e={$_.SourceCount};Descending=$true}, Entity
+) | Sort-Object @{e={[int]$_.SourceCount};Descending=$true}, Entity
 
 $correlated | Export-Csv (Join-Path $OutDir 'correlated.csv') -NoTypeInformation -Encoding UTF8
 
@@ -1274,7 +1347,7 @@ Write-Report 'correlated' 'CORRELATED FINDINGS (2+ independent sources) - READ F
     @($correlated) `
     'cross-referenced - noise almost never appears twice' `
     { param($x) "[$($x.SourceCount) sources] $($x.Entity)`n  Seen in : $($x.Sources)`n  Evidence: $($x.Evidence)" } `
-    -Limit 300
+    -Limit ([int]300)
 
 Say ("  {0,-40} {1,5} entities" -f 'correlated', $correlated.Count) $(if($correlated.Count){'Yellow'}else{'DarkGray'})
 
@@ -1348,10 +1421,10 @@ foreach ($csvFile in $csvFiles) {
 
 if ($allFindings.Count -gt 0) {
     # Sort by score (highest first)
-    $sorted = $allFindings | Sort-Object @{e={$_.Score};Descending=$true}
+    $sorted = $allFindings | Sort-Object @{e={[int]$_.Score};Descending=$true}
 
     # Show top 10 on console
-    $consoleCount = [Math]::Min(10, $sorted.Count)
+    $consoleCount = [Math]::Min(10, [int]$sorted.Count)
     Write-Host ""
     Write-Host "Found $($sorted.Count) HIGH+ risk findings. Top ${consoleCount}:" -ForegroundColor Yellow
     Write-Host ""
@@ -1360,7 +1433,7 @@ if ($allFindings.Count -gt 0) {
         $f = $sorted[$i]
         $color = if ($f.Level -eq 'CRITICAL') { 'Red' } else { 'Yellow' }
         Write-Host "$($i+1). [$($f.Level):$($f.Score)] $($f.Type)" -ForegroundColor $color
-        Write-Host "   $($f.Item.Substring(0, [Math]::Min(100, $f.Item.Length)))"
+        Write-Host "   $($f.Item.Substring(0, [Math]::Min(100, [int]$f.Item.Length)))"
     }
 
     if ($sorted.Count -gt $consoleCount) {
@@ -1378,7 +1451,7 @@ if ($allFindings.Count -gt 0) {
     $lines.Add("=" * 90)
     $lines.Add("")
 
-    $topCount = [Math]::Min(20, $sorted.Count)
+    $topCount = [Math]::Min(20, [int]$sorted.Count)
     for ($i = 0; $i -lt $topCount; $i++) {
         $f = $sorted[$i]
         $lines.Add("")
