@@ -102,9 +102,20 @@ echo "[+] Total php.ini files found: ${#PHP_INI_FILES[@]}"
 
 section "BACKING UP PHP.INI FILES"
 
+declare -A PHP_INI_BACKUPS=()
+
 for php_ini in "${PHP_INI_FILES[@]}"; do
-    cp -a "$php_ini" "$BACKUP_DIR/$(basename "$php_ini").$(date +%s).backup"
+    # Preserve the full path in the backup filename so multiple files named
+    # php.ini (apache2/cli/fpm) cannot overwrite one another.
+    backup_name="${php_ini#/}"
+    backup_name="${backup_name//\//__}"
+    backup_path="$BACKUP_DIR/${backup_name}.backup"
+
+    cp -a -- "$php_ini" "$backup_path"
+    PHP_INI_BACKUPS["$php_ini"]="$backup_path"
+
     echo "[+] Backed up: $php_ini"
+    echo "    -> $backup_path"
 done
 
 section "COMPREHENSIVE PHP SECURITY HARDENING"
@@ -259,6 +270,49 @@ declare -A PHP_SETTINGS=(
     ["ldap.max_links"]="-1"
 )
 
+# Safely set a php.ini directive without embedding values inside a sed
+# substitution. This avoids failures/corruption when values contain '/', '&',
+# backslashes, spaces, or other sed replacement characters.
+set_php_ini_value() {
+    local file="$1"
+    local key="$2"
+    local value="$3"
+    local out
+
+    out="$(mktemp)"
+
+    awk -v wanted_key="$key" -v wanted_value="$value" '
+        BEGIN { found = 0 }
+
+        /^[[:space:]]*[;#]?[[:space:]]*[^=]+[[:space:]]*=/ {
+            line = $0
+            lhs = line
+            sub(/=.*/, "", lhs)
+
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", lhs)
+            sub(/^[;#][[:space:]]*/, "", lhs)
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", lhs)
+
+            if (lhs == wanted_key) {
+                print wanted_key " = " wanted_value
+                found = 1
+                next
+            }
+        }
+
+        { print }
+
+        END {
+            if (!found) {
+                print wanted_key " = " wanted_value
+            }
+        }
+    ' "$file" > "$out"
+
+    cat "$out" > "$file"
+    rm -f "$out"
+}
+
 for php_ini in "${PHP_INI_FILES[@]}"; do
     echo
     echo "[*] Processing: $php_ini"
@@ -271,27 +325,22 @@ for php_ini in "${PHP_INI_FILES[@]}"; do
     for key in "${!PHP_SETTINGS[@]}"; do
         value="${PHP_SETTINGS[$key]}"
 
-        # Check if setting exists (active or commented)
-        if grep -q "^[#;]*\s*$key\s*=" "$TEMP_INI"; then
-            # Replace existing setting
-            sed -i "s/^[#;]*\s*$key\s*=.*/$key = $value/" "$TEMP_INI"
+        if grep -Eq "^[[:space:]]*[;#]?[[:space:]]*${key//./\\.}[[:space:]]*=" "$TEMP_INI"; then
+            set_php_ini_value "$TEMP_INI" "$key" "$value"
             echo "    [+] Updated: $key = $value"
         else
-            # Add new setting in [PHP] section or at end
-            if grep -q "^\[PHP\]" "$TEMP_INI"; then
-                # Insert after [PHP] section header
-                sed -i "/^\[PHP\]/a $key = $value" "$TEMP_INI"
-            else
-                # Append at end
-                echo "$key = $value" >> "$TEMP_INI"
-            fi
+            set_php_ini_value "$TEMP_INI" "$key" "$value"
             echo "    [+] Added: $key = $value"
         fi
     done
 
-    # Replace original with modified version
-    mv "$TEMP_INI" "$php_ini"
-    chmod 644 "$php_ini"
+    # Replace original while preserving its existing owner/group/mode.
+    ini_uid="$(stat -c '%u' "$php_ini")"
+    ini_gid="$(stat -c '%g' "$php_ini")"
+    ini_mode="$(stat -c '%a' "$php_ini")"
+
+    install -o "$ini_uid" -g "$ini_gid" -m "$ini_mode" "$TEMP_INI" "$php_ini"
+    rm -f "$TEMP_INI"
 done
 
 section "CREATING PHP ERROR LOG"
@@ -311,7 +360,7 @@ echo "[+] Created: /var/log/php_errors.log"
 # Update php.ini files to point to this log
 for php_ini in "${PHP_INI_FILES[@]}"; do
     if grep -q "^error_log" "$php_ini"; then
-        sed -i 's|^error_log\s*=.*|error_log = /var/log/php_errors.log|' "$php_ini"
+        sed -Ei 's|^[[:space:]]*error_log[[:space:]]*=.*|error_log = /var/log/php_errors.log|' "$php_ini"
     else
         echo "error_log = /var/log/php_errors.log" >> "$php_ini"
     fi
@@ -370,10 +419,12 @@ if [[ $RESTART_FAILED -eq 1 ]]; then
     echo "[*] Rolling back changes..."
 
     for php_ini in "${PHP_INI_FILES[@]}"; do
-        LATEST_BACKUP=$(ls -t "$BACKUP_DIR"/$(basename "$php_ini")*.backup 2>/dev/null | head -1)
-        if [[ -n "$LATEST_BACKUP" ]]; then
-            cp "$LATEST_BACKUP" "$php_ini"
+        backup_path="${PHP_INI_BACKUPS[$php_ini]:-}"
+        if [[ -n "$backup_path" && -f "$backup_path" ]]; then
+            cp -a -- "$backup_path" "$php_ini"
             echo "[+] Restored: $php_ini"
+        else
+            echo "[!] No backup found for: $php_ini"
         fi
     done
 
