@@ -1,20 +1,23 @@
-#!/bin/bash
+#!/usr/bin/env bash
 #
-# wordpress_harden.sh - WordPress / CMS Security Hardening
+# wordpress_harden_ubuntu_mint.sh
 #
-# Hardens WordPress installations with:
-#   - File permission hardening
-#   - WordPress configuration security
-#   - Database hardening
-#   - Plugin/theme update strategy
-#   - User role restrictions
-#   - Upload directory security
-#   - .htaccess hardening
-#   - Logging configuration
-#   - Backup automation setup
+# WordPress security hardening for:
+#   - Linux Mint 21.x (Ubuntu 22.04 base)
+#   - Ubuntu 22.04 LTS
+#   - Ubuntu 24.04 LTS
+#
+# Designed for Apache 2.4 and the normal www-data account used by Ubuntu/Mint.
+# It does not hard-code a PHP version, so it works with the distribution PHP
+# version (commonly PHP 8.1 on Mint 21 / Ubuntu 22.04 and PHP 8.3 on Ubuntu 24.04).
+#
+# Usage:
+#   sudo ./wordpress_harden_ubuntu_mint.sh
+#   sudo ./wordpress_harden_ubuntu_mint.sh /var/www/wordpress.local
 #
 
 set -Eeuo pipefail
+umask 077
 
 section() {
     echo
@@ -23,101 +26,256 @@ section() {
     echo "============================================================"
 }
 
-log_info() {
-    echo "[*] $*"
-}
+log_info()    { echo "[*] $*"; }
+log_success() { echo "[+] $*"; }
+log_warn()    { echo "[!] $*"; }
+log_error()   { echo "[-] $*" >&2; }
 
-log_success() {
-    echo "[+] $*"
-}
-
-log_error() {
-    echo "[-] $*"
-}
-
-log_warn() {
-    echo "[!] $*"
+die() {
+    log_error "$*"
+    exit 1
 }
 
 if [[ $EUID -ne 0 ]]; then
-    log_error "This script must be run as root or with sudo"
-    exit 1
+    die "This script must be run as root or with sudo."
 fi
 
-section "WORDPRESS/CMS SECURITY HARDENING"
+section "WORDPRESS SECURITY HARDENING"
 
 # ==============================================================================
-# 1. DETECT WORDPRESS INSTALLATIONS
+# 1. OPERATING SYSTEM / SERVICE DETECTION
 # ==============================================================================
 
-section "1. DETECTING WORDPRESS INSTALLATIONS"
+section "1. DETECTING OPERATING SYSTEM"
 
-# Common WordPress paths
-WORDPRESS_PATHS=(
-    "/var/www/html"
-    "/var/www/wordpress"
-    "/home/*/public_html"
-    "/usr/share/nginx/html"
-    "/opt/wordpress"
-)
+SUPPORTED_OS=0
+
+if [[ -r /etc/os-release ]]; then
+    # shellcheck disable=SC1091
+    . /etc/os-release
+
+    log_success "Detected OS: ${PRETTY_NAME:-unknown}"
+
+    case "${ID:-}" in
+        linuxmint)
+            case "${VERSION_ID:-}" in
+                21|21.*)
+                    SUPPORTED_OS=1
+                    log_success "Supported Linux Mint 21.x detected"
+                    ;;
+            esac
+            ;;
+        ubuntu)
+            case "${VERSION_ID:-}" in
+                22.04|24.04)
+                    SUPPORTED_OS=1
+                    log_success "Supported Ubuntu ${VERSION_ID} detected"
+                    ;;
+            esac
+            ;;
+    esac
+
+    # Mint and other derivatives may expose Ubuntu in ID_LIKE.
+    if [[ "$SUPPORTED_OS" -eq 0 && "${ID_LIKE:-}" == *ubuntu* ]]; then
+        log_warn "Ubuntu-family OS detected, but this exact release was not one of the tested targets."
+    elif [[ "$SUPPORTED_OS" -eq 0 ]]; then
+        log_warn "This script was designed for Linux Mint 21.x, Ubuntu 22.04, and Ubuntu 24.04."
+    fi
+else
+    log_warn "/etc/os-release was not available; continuing with runtime checks."
+fi
+
+WEBSERVER_USER="www-data"
+WEBSERVER_GROUP="www-data"
+
+id "$WEBSERVER_USER" >/dev/null 2>&1 || \
+    die "The expected Ubuntu/Mint web-server account 'www-data' was not found."
+
+if command -v apache2ctl >/dev/null 2>&1; then
+    log_success "Apache detected"
+else
+    log_warn "Apache was not detected. File/config hardening can continue, but Apache validation will be skipped."
+fi
+
+if command -v php >/dev/null 2>&1; then
+    PHP_VERSION="$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;' 2>/dev/null || true)"
+    if [[ -n "$PHP_VERSION" ]]; then
+        log_success "Detected PHP: $PHP_VERSION"
+    else
+        log_warn "PHP command exists but its version could not be read."
+    fi
+else
+    log_warn "PHP CLI was not detected."
+fi
+
+# ==============================================================================
+# 2. DETECT WORDPRESS INSTALLATIONS
+# ==============================================================================
+
+section "2. DETECTING WORDPRESS INSTALLATIONS"
 
 WP_INSTALLS=()
 
-for path in "${WORDPRESS_PATHS[@]}"; do
-    if [[ -f "$path/wp-config.php" ]]; then
-        WP_INSTALLS+=("$path")
-        log_success "Found WordPress installation: $path"
-    fi
-done
+add_wp_install() {
+    local candidate="$1"
+    local existing
 
-# Allow manual path specification if none found
-if [[ ${#WP_INSTALLS[@]} -eq 0 ]]; then
-    if [[ -n "${1:-}" && -f "$1/wp-config.php" ]]; then
-        WP_INSTALLS+=("$1")
-        log_success "Using specified WordPress path: $1"
-    else
-        log_error "No WordPress installations found"
-        log_info "Usage: $0 [/path/to/wordpress]"
-        exit 1
-    fi
+    [[ -d "$candidate" ]] || return 0
+    [[ -f "$candidate/wp-config.php" ]] || return 0
+    [[ -f "$candidate/wp-settings.php" ]] || return 0
+
+    candidate="$(readlink -f "$candidate")"
+
+    for existing in "${WP_INSTALLS[@]:-}"; do
+        [[ "$existing" == "$candidate" ]] && return 0
+    done
+
+    WP_INSTALLS+=("$candidate")
+    log_success "Found WordPress installation: $candidate"
+}
+
+if [[ -n "${1:-}" ]]; then
+    REQUESTED_PATH="$(readlink -f "$1" 2>/dev/null || true)"
+    [[ -n "$REQUESTED_PATH" ]] || die "Could not resolve WordPress path: $1"
+
+    add_wp_install "$REQUESTED_PATH"
+    (( ${#WP_INSTALLS[@]} > 0 )) || \
+        die "No valid WordPress installation found at: $REQUESTED_PATH"
+else
+    # Explicit/common paths.
+    for candidate in \
+        /var/www/wordpress.local \
+        /var/www/html \
+        /var/www/wordpress \
+        /srv/www/wordpress \
+        /opt/wordpress \
+        /usr/share/nginx/html
+    do
+        add_wp_install "$candidate"
+    done
+
+    # Discover additional installs. This correctly expands real paths instead
+    # of relying on quoted shell globs such as /home/*/public_html.
+    while IFS= read -r config_file; do
+        add_wp_install "$(dirname "$config_file")"
+    done < <(
+        find /var/www /srv/www /home /opt \
+            -maxdepth 6 \
+            -type f \
+            -name wp-config.php \
+            2>/dev/null || true
+    )
 fi
 
-# ==============================================================================
-# 2. DETECT WEB SERVER AND USER
-# ==============================================================================
+(( ${#WP_INSTALLS[@]} > 0 )) || \
+    die "No WordPress installations found. Pass the path explicitly if needed."
 
-section "2. DETECTING WEB SERVER CONFIGURATION"
-
-WEBSERVER_USER="www-data"
-if id www-data &>/dev/null 2>&1; then
-    WEBSERVER_USER="www-data"
-elif id apache &>/dev/null 2>&1; then
-    WEBSERVER_USER="apache"
-elif id nginx &>/dev/null 2>&1; then
-    WEBSERVER_USER="nginx"
-fi
-
-log_success "Web server user: $WEBSERVER_USER"
+log_success "Total WordPress installations: ${#WP_INSTALLS[@]}"
 
 # ==============================================================================
-# 3. BACKUP WORDPRESS CONFIGURATION
+# 3. BACKUP
 # ==============================================================================
 
 section "3. CREATING BACKUPS"
 
-for WP_PATH in "${WP_INSTALLS[@]}"; do
-    BACKUP_DIR="/root/wordpress-backup-$(date +%Y%m%d-%H%M%S)"
-    mkdir -p "$BACKUP_DIR"
+STAMP="$(date +%Y%m%d-%H%M%S)"
+BACKUP_ROOT="/root/wordpress-hardening-backup-${STAMP}"
+mkdir -p "$BACKUP_ROOT"
 
-    log_info "Backing up WordPress at $WP_PATH..."
-    cp "$WP_PATH/wp-config.php" "$BACKUP_DIR/wp-config.php.backup"
+declare -A INSTALL_BACKUPS=()
+
+for WP_PATH in "${WP_INSTALLS[@]}"; do
+    SAFE_NAME="${WP_PATH#/}"
+    SAFE_NAME="${SAFE_NAME//\//__}"
+    INSTALL_BACKUP="$BACKUP_ROOT/$SAFE_NAME"
+    INSTALL_BACKUPS["$WP_PATH"]="$INSTALL_BACKUP"
+
+    mkdir -p "$INSTALL_BACKUP"
+
+    cp -a -- "$WP_PATH/wp-config.php" "$INSTALL_BACKUP/wp-config.php"
 
     if [[ -f "$WP_PATH/.htaccess" ]]; then
-        cp "$WP_PATH/.htaccess" "$BACKUP_DIR/.htaccess.backup"
+        cp -a -- "$WP_PATH/.htaccess" "$INSTALL_BACKUP/root.htaccess"
     fi
 
-    log_success "Backup saved to: $BACKUP_DIR"
+    if [[ -f "$WP_PATH/wp-content/uploads/.htaccess" ]]; then
+        cp -a -- "$WP_PATH/wp-content/uploads/.htaccess" \
+            "$INSTALL_BACKUP/uploads.htaccess"
+    fi
+
+    log_success "Backed up configuration for: $WP_PATH"
 done
+
+log_success "Backup root: $BACKUP_ROOT"
+
+# ==============================================================================
+# wp-config.php HELPERS
+# ==============================================================================
+
+set_wp_define() {
+    local file="$1"
+    local name="$2"
+    local php_value="$3"
+    local tmp
+
+    tmp="$(mktemp)"
+
+    awk -v wanted="$name" '
+        BEGIN {
+            replaced = 0
+            inserted = 0
+        }
+
+        {
+            line = $0
+
+            # Replace an existing define() for this exact constant.
+            pattern = "^[[:space:]]*define[[:space:]]*\\([[:space:]]*[\047\"]" wanted "[\047\"]"
+
+            if (line ~ pattern) {
+                if (!replaced) {
+                    print "__WP_REPLACEMENT__"
+                    replaced = 1
+                }
+                next
+            }
+
+            # If it does not already exist, place it before WordPress boots.
+            if (!replaced && !inserted &&
+                (line ~ /That.s all, stop editing/ ||
+                 line ~ /^[[:space:]]*require_once[[:space:]]+ABSPATH.*wp-settings\.php/)) {
+                print "__WP_REPLACEMENT__"
+                inserted = 1
+            }
+
+            print line
+        }
+
+        END {
+            if (!replaced && !inserted) {
+                print "__WP_REPLACEMENT__"
+            }
+        }
+    ' "$file" > "$tmp"
+
+    # The replacement text is known/trusted constants controlled by this script.
+    local replacement
+    replacement="define('${name}', ${php_value});"
+
+    awk -v repl="$replacement" '
+        $0 == "__WP_REPLACEMENT__" { print repl; next }
+        { print }
+    ' "$tmp" > "${tmp}.2"
+
+    # Keep original ownership and mode while writing atomically.
+    local uid gid mode
+    uid="$(stat -c '%u' "$file")"
+    gid="$(stat -c '%g' "$file")"
+    mode="$(stat -c '%a' "$file")"
+
+    install -o "$uid" -g "$gid" -m "$mode" "${tmp}.2" "$file"
+    rm -f "$tmp" "${tmp}.2"
+}
 
 # ==============================================================================
 # 4. HARDEN WORDPRESS CONFIGURATION
@@ -126,45 +284,30 @@ done
 section "4. HARDENING WORDPRESS CONFIGURATION"
 
 for WP_PATH in "${WP_INSTALLS[@]}"; do
+    WP_CONFIG="$WP_PATH/wp-config.php"
+
     log_info "Hardening: $WP_PATH"
 
-    # Disable file editing
-    if ! grep -q "DISALLOW_FILE_EDIT" "$WP_PATH/wp-config.php"; then
-        sed -i "/^<?php/a\\define('DISALLOW_FILE_EDIT', true);" "$WP_PATH/wp-config.php"
-        log_success "  Disabled file editing (DISALLOW_FILE_EDIT)"
-    fi
+    # Prevent editors in wp-admin from modifying PHP theme/plugin files.
+    set_wp_define "$WP_CONFIG" "DISALLOW_FILE_EDIT" "true"
 
-    # Disable file modifications
-    if ! grep -q "DISALLOW_FILE_MODS" "$WP_PATH/wp-config.php"; then
-        sed -i "/^<?php/a\\define('DISALLOW_FILE_MODS', true);" "$WP_PATH/wp-config.php"
-        log_success "  Disabled file modifications (DISALLOW_FILE_MODS)"
-    fi
+    # Keep WordPress debugging off on a hardened site.
+    set_wp_define "$WP_CONFIG" "WP_DEBUG" "false"
+    set_wp_define "$WP_CONFIG" "WP_DEBUG_DISPLAY" "false"
 
-    # Enable automatic updates
-    if ! grep -q "WP_AUTO_UPDATE_CORE" "$WP_PATH/wp-config.php"; then
-        sed -i "/^<?php/a\\define('WP_AUTO_UPDATE_CORE', true);" "$WP_PATH/wp-config.php"
-        log_success "  Enabled automatic core updates"
-    fi
+    # Allow WordPress core security/maintenance updates.
+    # We intentionally DO NOT set DISALLOW_FILE_MODS=true because doing so
+    # conflicts with WordPress/plugin/theme update workflows.
+    set_wp_define "$WP_CONFIG" "WP_AUTO_UPDATE_CORE" "true"
 
-    # Disable plugin/theme editing
-    if ! grep -q "AUTOMATIC_UPDATER_DISABLED" "$WP_PATH/wp-config.php"; then
-        sed -i "/^<?php/a\\define('WP_AUTO_UPDATE_CORE', 'minor');" "$WP_PATH/wp-config.php"
-        log_success "  Enabled automatic minor updates"
-    fi
-
-    # Move wp-content outside web root (advanced)
-    # Note: This requires manual configuration, just document it
-    log_info "  Recommendation: Move wp-content outside web root for extra security"
-
-    # Disable XML-RPC (reduces attack surface)
-    if ! grep -q "xmlrpc_enabled" "$WP_PATH/wp-config.php"; then
-        log_info "  Recommendation: Disable XML-RPC via wp-admin settings"
-    fi
-
+    log_success "  DISALLOW_FILE_EDIT = true"
+    log_success "  WP_DEBUG = false"
+    log_success "  WP_DEBUG_DISPLAY = false"
+    log_success "  WP_AUTO_UPDATE_CORE = true"
 done
 
 # ==============================================================================
-# 5. HARDEN FILE PERMISSIONS
+# 5. FILE PERMISSIONS
 # ==============================================================================
 
 section "5. HARDENING FILE PERMISSIONS"
@@ -172,326 +315,333 @@ section "5. HARDENING FILE PERMISSIONS"
 for WP_PATH in "${WP_INSTALLS[@]}"; do
     log_info "Setting permissions for: $WP_PATH"
 
-    # WordPress directory: 755
-    chmod 0755 "$WP_PATH"
+    # Normal WordPress read permissions.
+    find "$WP_PATH" -xdev -type d -exec chmod 0755 {} +
+    find "$WP_PATH" -xdev -type f -exec chmod 0644 {} +
 
-    # WordPress files: 644
-    find "$WP_PATH" -type f ! -path "*/\.*" ! -path "*/.ht*" -exec chmod 0644 {} \;
+    # wp-config.php contains database credentials. Apache needs read access,
+    # so root:www-data + 0640 is restrictive without making the site unreadable.
+    chown root:"$WEBSERVER_GROUP" "$WP_PATH/wp-config.php"
+    chmod 0640 "$WP_PATH/wp-config.php"
 
-    # WordPress directories: 755
-    find "$WP_PATH" -type d ! -path "*/\.*" -exec chmod 0755 {} \;
-
-    # wp-config.php: 600 (very restrictive)
-    chmod 0600 "$WP_PATH/wp-config.php"
-    log_success "  wp-config.php: 600 (root-only)"
-
-    # uploads directory: 755 (writable by web server)
-    chmod 0755 "$WP_PATH/wp-content/uploads"
-
-    # .htaccess: 644
-    if [[ -f "$WP_PATH/.htaccess" ]]; then
-        chmod 0644 "$WP_PATH/.htaccess"
-    fi
-
-    # Ensure web server can write to necessary directories
+    # Uploads must be writable by the web server for normal media uploads.
     if [[ -d "$WP_PATH/wp-content/uploads" ]]; then
-        chown -R "$WEBSERVER_USER:$WEBSERVER_USER" "$WP_PATH/wp-content/uploads" 2>/dev/null || true
+        chown -R "$WEBSERVER_USER:$WEBSERVER_GROUP" "$WP_PATH/wp-content/uploads"
+        find "$WP_PATH/wp-content/uploads" -type d -exec chmod 0755 {} +
+        find "$WP_PATH/wp-content/uploads" -type f -exec chmod 0644 {} +
     fi
 
-    log_success "File permissions hardened for $WP_PATH"
+    log_success "  wp-config.php: root:${WEBSERVER_GROUP} 0640"
+    log_success "  WordPress directories: 0755"
+    log_success "  WordPress files: 0644"
 done
 
 # ==============================================================================
-# 6. CREATE .HTACCESS SECURITY RULES
+# 6. APACHE / .HTACCESS HARDENING
 # ==============================================================================
 
-section "6. CONFIGURING .HTACCESS SECURITY"
+section "6. CONFIGURING APACHE .HTACCESS SECURITY"
 
 for WP_PATH in "${WP_INSTALLS[@]}"; do
-    log_info "Creating .htaccess security rules for: $WP_PATH"
+    log_info "Configuring .htaccess for: $WP_PATH"
 
-    # Create comprehensive .htaccess
+    # Preserve WordPress's normal front-controller rewriting while adding
+    # Apache 2.4-compatible protections. Do not place <Directory> blocks inside
+    # .htaccess; Apache does not allow that context.
     cat > "$WP_PATH/.htaccess" <<'HTACCESS'
-# WordPress Security Hardening
+# BEGIN WordPress Security Lab Hardening
 
-# Enable mod_rewrite
+Options -Indexes
+
 <IfModule mod_rewrite.c>
-    RewriteEngine On
-    RewriteBase /
-
-    # Remove query strings for static assets
-    RewriteCond %{REQUEST_FILENAME} -f [OR]
-    RewriteCond %{REQUEST_FILENAME} -d
-    RewriteRule ^ - [QSA,L]
-
-    # WordPress index
-    RewriteRule ^index\.html$ - [L]
-    RewriteCond %{REQUEST_FILENAME} !-f
-    RewriteCond %{REQUEST_FILENAME} !-d
-    RewriteRule . /index.php [L]
+RewriteEngine On
+RewriteBase /
+RewriteRule ^index\.php$ - [L]
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
+RewriteRule . /index.php [L]
 </IfModule>
 
-# Disable directory listing
-<IfModule mod_autoindex.c>
-    Options -Indexes
-</IfModule>
-
-# Disable PHP execution in uploads directory
-<Directory "*/wp-content/uploads">
-    <FilesMatch "\.php$">
-        Deny from all
-    </FilesMatch>
-</Directory>
-
-# Protect wp-config.php
-<FilesMatch "^wp-config\.php$">
-    <IfModule mod_authz_core.c>
-        Require all denied
-    </IfModule>
-    <IfModule !mod_authz_core.c>
-        Order allow,deny
-        Deny from all
-    </IfModule>
-</FilesMatch>
-
-# Protect .htaccess file
-<FilesMatch "^\.htaccess$">
-    <IfModule mod_authz_core.c>
-        Require all denied
-    </IfModule>
-    <IfModule !mod_authz_core.c>
-        Order allow,deny
-        Deny from all
-    </IfModule>
-</FilesMatch>
-
-# Protect wp-content directory
-<FilesMatch "\.(php|php3|php4|php5|php6|php7|phps|phtml|pht)$">
-    <IfModule mod_authz_core.c>
-        Require all denied
-    </IfModule>
-    <IfModule !mod_authz_core.c>
-        Order allow,deny
-        Deny from all
-    </IfModule>
-</FilesMatch>
-
-# Disable xmlrpc.php access (optional - can also be disabled in wp-admin)
-<Files "xmlrpc.php">
-    <IfModule mod_authz_core.c>
-        Require all denied
-    </IfModule>
-    <IfModule !mod_authz_core.c>
-        Order allow,deny
-        Deny from all
-    </IfModule>
+# Prevent direct web access to configuration/metadata files.
+<Files "wp-config.php">
+    Require all denied
 </Files>
 
-# Protect WordPress core files
-<FilesMatch "^(wp-login\.php|wp-admin\.php|wp-comments-post\.php)$">
-    <IfModule mod_authz_core.c>
-        Require all denied
-    </IfModule>
-</FilesMatch>
+<Files ".htaccess">
+    Require all denied
+</Files>
 
-# Disable access to certain files
 <FilesMatch "^(license\.txt|readme\.html|readme\.txt|readme\.md)$">
-    <IfModule mod_authz_core.c>
-        Require all denied
-    </IfModule>
+    Require all denied
 </FilesMatch>
 
-# Set correct file types
-<IfModule mod_mime.c>
-    AddType text/plain .js
-    AddType text/plain .css
-</IfModule>
+# XML-RPC is disabled for this hardened lab. Remove this block if the site
+# intentionally uses a service that requires xmlrpc.php.
+<Files "xmlrpc.php">
+    Require all denied
+</Files>
 
-# Increase execution time and memory
-php_value upload_max_filesize 64M
-php_value post_max_size 64M
-php_value memory_limit 256M
-php_value max_execution_time 300
-
+# END WordPress Security Lab Hardening
 HTACCESS
 
     chmod 0644 "$WP_PATH/.htaccess"
-    log_success ".htaccess security rules applied to $WP_PATH"
+
+    # Block PHP execution specifically inside uploads. Keeping this rule in an
+    # uploads-local .htaccess avoids accidentally denying legitimate WordPress
+    # core/plugin/theme PHP files.
+    if [[ -d "$WP_PATH/wp-content/uploads" ]]; then
+        cat > "$WP_PATH/wp-content/uploads/.htaccess" <<'UPLOADS_HTACCESS'
+# Prevent uploaded files from being executed as PHP.
+<FilesMatch "\.(?i:php|php[0-9]+|phtml|pht|phar)$">
+    Require all denied
+</FilesMatch>
+
+Options -ExecCGI
+UPLOADS_HTACCESS
+
+        chown "$WEBSERVER_USER:$WEBSERVER_GROUP" \
+            "$WP_PATH/wp-content/uploads/.htaccess"
+        chmod 0644 "$WP_PATH/wp-content/uploads/.htaccess"
+    fi
+
+    log_success "Apache .htaccess rules written"
 done
 
 # ==============================================================================
-# 7. HARDEN DATABASE CONFIGURATION
+# 7. DATABASE CONFIGURATION CHECK
 # ==============================================================================
 
-section "7. HARDENING DATABASE CONFIGURATION"
-
-log_info "Database hardening recommendations:"
-log_info ""
-log_info "WordPress database best practices:"
-log_info "  1. Use WordPress database user (not root)"
-log_info "  2. Restrict database user to WordPress database only"
-log_info "  3. Use strong passwords (20+ characters)"
-log_info "  4. Regularly backup database"
-log_info ""
-log_info "MySQL hardening command:"
-log_info "  sudo bash mysql_secure.sh  # Or run MySQL hardening script"
-log_info ""
-
-# ==============================================================================
-# 8. CONFIGURE LOGGING
-# ==============================================================================
-
-section "8. CONFIGURING WORDPRESS LOGGING"
+section "7. CHECKING WORDPRESS DATABASE CONFIGURATION"
 
 for WP_PATH in "${WP_INSTALLS[@]}"; do
-    log_info "Setting up logging for: $WP_PATH"
+    WP_CONFIG="$WP_PATH/wp-config.php"
 
-    # Enable WordPress debug logging
-    if ! grep -q "WP_DEBUG_LOG" "$WP_PATH/wp-config.php"; then
-        sed -i "/^<?php/a\\define('WP_DEBUG', false);\ndefine('WP_DEBUG_LOG', true);\ndefine('WP_DEBUG_DISPLAY', false);" "$WP_PATH/wp-config.php"
-        log_success "  WordPress debug logging enabled"
+    # Only report the configured database username; never print DB_PASSWORD.
+    DB_USER_VALUE="$(
+        sed -nE "s/^[[:space:]]*define[[:space:]]*\([[:space:]]*['\"]DB_USER['\"][[:space:]]*,[[:space:]]*['\"]([^'\"]*)['\"].*/\1/p" \
+            "$WP_CONFIG" | head -1
+    )"
+
+    if [[ -z "$DB_USER_VALUE" ]]; then
+        log_warn "$WP_PATH: Could not determine DB_USER from wp-config.php"
+    elif [[ "$DB_USER_VALUE" == "root" ]]; then
+        log_warn "$WP_PATH: WordPress is configured to use database account 'root'."
+        log_warn "Use a dedicated database account limited to the WordPress database."
+    else
+        log_success "$WP_PATH: dedicated database user configured: $DB_USER_VALUE"
     fi
-
-    # Create wp-content/debug.log if needed
-    DEBUG_LOG="$WP_PATH/wp-content/debug.log"
-    if [[ ! -f "$DEBUG_LOG" ]]; then
-        touch "$DEBUG_LOG"
-        chmod 0600 "$DEBUG_LOG"
-        chown "$WEBSERVER_USER:$WEBSERVER_USER" "$DEBUG_LOG"
-        log_success "  Debug log file created: $DEBUG_LOG"
-    fi
-
 done
 
 # ==============================================================================
-# 9. CREATE SECURITY HELPERS
+# 8. REMOVE/RESTRICT DEBUG LOG
 # ==============================================================================
 
-section "9. CREATING SECURITY HELPER SCRIPTS"
+section "8. CHECKING WORDPRESS DEBUG LOGS"
 
-# Script to find suspicious files
-cat > /usr/local/bin/wordpress-security-check <<'SCRIPT'
-#!/bin/bash
-# WordPress security check helper
+for WP_PATH in "${WP_INSTALLS[@]}"; do
+    DEBUG_LOG="$WP_PATH/wp-content/debug.log"
 
-WP_PATH="${1:-.}"
+    if [[ -f "$DEBUG_LOG" ]]; then
+        chmod 0640 "$DEBUG_LOG"
+        chown "$WEBSERVER_USER:$WEBSERVER_GROUP" "$DEBUG_LOG"
+        log_warn "Existing debug log retained but restricted: $DEBUG_LOG"
+        log_info "Remove it when it is no longer needed."
+    else
+        log_success "No wp-content/debug.log present"
+    fi
+done
 
-echo "=== WordPress Security Check ==="
-echo ""
+# ==============================================================================
+# 9. SECURITY / UPDATE HELPERS
+# ==============================================================================
 
-# Check for suspicious file extensions
-echo "Checking for suspicious files (webshells)..."
-find "$WP_PATH" -type f \( -name "*.php" -o -name "*.phtml" -o -name "*.php3" \) \
-    ! -path "*/wp-*" ! -path "*/themes/*" ! -path "*/plugins/*" \
-    2>/dev/null | head -20
+section "9. CREATING WORDPRESS HELPER COMMANDS"
 
-echo ""
-echo "Checking for recently modified files (last 7 days)..."
-find "$WP_PATH" -type f -mtime -7 2>/dev/null | grep -v "wp-content/uploads" | head -20
-
-echo ""
-echo "Checking file permissions..."
-find "$WP_PATH" -type f -perm /077 2>/dev/null | head -10
-
-echo ""
-echo "Checking for suspicious database prefixes..."
-grep -h "table_prefix" "$WP_PATH"/wp-config.php 2>/dev/null || echo "WordPress config not accessible"
-
-SCRIPT
-chmod +x /usr/local/bin/wordpress-security-check
-
-# Script to update WordPress
-cat > /usr/local/bin/wordpress-update <<'SCRIPT'
-#!/bin/bash
-# WordPress update script
+cat > /usr/local/bin/wordpress-security-check <<'SECURITY_HELPER'
+#!/usr/bin/env bash
+set -Eeuo pipefail
 
 WP_PATH="${1:-.}"
 
-if [[ ! -f "$WP_PATH/wp-cli.phar" ]]; then
-    echo "Installing WP-CLI..."
-    curl -O https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar
-    chmod +x wp-cli.phar
-    mv wp-cli.phar "$WP_PATH/"
+if [[ ! -f "$WP_PATH/wp-config.php" || ! -f "$WP_PATH/wp-settings.php" ]]; then
+    echo "ERROR: Not a WordPress installation: $WP_PATH" >&2
+    exit 1
 fi
 
-echo "Updating WordPress core..."
-php "$WP_PATH/wp-cli.phar" core update --allow-root
+echo "=== WordPress Security Check ==="
+echo
+echo "WordPress path: $WP_PATH"
+echo
+echo "World-writable files/directories:"
+find "$WP_PATH" -xdev \( -type f -o -type d \) -perm -0002 -print 2>/dev/null | head -50
+echo
+echo "PHP-like files inside uploads:"
+find "$WP_PATH/wp-content/uploads" -type f \
+    \( -iname "*.php" -o -iname "*.phtml" -o -iname "*.phar" -o -iname "*.pht" \) \
+    -print 2>/dev/null | head -50
+echo
+echo "wp-config.php permissions:"
+stat -c '%U:%G %a %n' "$WP_PATH/wp-config.php" 2>/dev/null || true
+SECURITY_HELPER
 
-echo "Updating plugins..."
-php "$WP_PATH/wp-cli.phar" plugin update --all --allow-root
+chmod 0755 /usr/local/bin/wordpress-security-check
 
-echo "Updating themes..."
-php "$WP_PATH/wp-cli.phar" theme update --all --allow-root
+cat > /usr/local/bin/wordpress-update <<'UPDATE_HELPER'
+#!/usr/bin/env bash
+set -Eeuo pipefail
 
-echo "Update complete!"
+if [[ $EUID -ne 0 ]]; then
+    echo "ERROR: Run this helper with sudo." >&2
+    exit 1
+fi
 
-SCRIPT
-chmod +x /usr/local/bin/wordpress-update
+WP_PATH="${1:-.}"
+WPCLI="/usr/local/lib/wp-cli.phar"
+WPCLI_URL="https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar"
 
-log_success "Security helper scripts created:"
-log_info "  - /usr/local/bin/wordpress-security-check <path>"
-log_info "  - /usr/local/bin/wordpress-update <path>"
+if [[ ! -f "$WP_PATH/wp-config.php" || ! -f "$WP_PATH/wp-settings.php" ]]; then
+    echo "ERROR: Not a WordPress installation: $WP_PATH" >&2
+    exit 1
+fi
+
+if [[ ! -f "$WPCLI" ]]; then
+    echo "[*] Installing WP-CLI to $WPCLI"
+    command -v curl >/dev/null 2>&1 || {
+        echo "ERROR: curl is required to download WP-CLI." >&2
+        exit 1
+    }
+    mkdir -p /usr/local/lib
+    curl -fsSL "$WPCLI_URL" -o "$WPCLI"
+    chmod 0755 "$WPCLI"
+fi
+
+# Some hardened CLI PHP profiles disable proc_open(). Override that directive
+# for this administrative WP-CLI process only.
+WP=(php -d disable_functions= "$WPCLI" --path="$WP_PATH" --allow-root)
+
+echo "[*] Current WordPress version:"
+"${WP[@]}" core version
+
+echo "[*] Updating WordPress core..."
+"${WP[@]}" core update
+
+echo "[*] Updating plugins..."
+"${WP[@]}" plugin update --all
+
+echo "[*] Updating themes..."
+"${WP[@]}" theme update --all
+
+echo "[+] WordPress updates complete"
+UPDATE_HELPER
+
+chmod 0755 /usr/local/bin/wordpress-update
+
+log_success "Created /usr/local/bin/wordpress-security-check"
+log_success "Created /usr/local/bin/wordpress-update"
 
 # ==============================================================================
-# 10. VERIFICATION
+# 10. VALIDATION
 # ==============================================================================
 
-section "10. VERIFICATION"
+section "10. VALIDATING HARDENED WORDPRESS"
 
-log_info "WordPress Security Hardening Summary:"
-echo ""
+VALIDATION_FAILED=0
 
 for WP_PATH in "${WP_INSTALLS[@]}"; do
-    log_info "Installation: $WP_PATH"
-    log_info "  Configuration: $(grep -c 'DISALLOW_FILE_EDIT' "$WP_PATH/wp-config.php" || echo '0') hardening directives"
-    log_info "  wp-config.php permissions: $(stat -c '%a' "$WP_PATH/wp-config.php" 2>/dev/null || echo 'unknown')"
-    log_info "  .htaccess present: $(test -f "$WP_PATH/.htaccess" && echo 'yes' || echo 'no')"
-    log_info "  Debug logging: $(grep -q 'WP_DEBUG_LOG' "$WP_PATH/wp-config.php" && echo 'enabled' || echo 'disabled')"
-    echo ""
+    log_info "Validating: $WP_PATH"
+
+    # Verify PHP syntax of wp-config.php without executing WordPress.
+    if command -v php >/dev/null 2>&1; then
+        if php -d disable_functions= -l "$WP_PATH/wp-config.php" >/dev/null 2>&1; then
+            log_success "  wp-config.php PHP syntax valid"
+        else
+            log_error "  wp-config.php contains a PHP syntax error"
+            VALIDATION_FAILED=1
+        fi
+    fi
+
+    MODE="$(stat -c '%a' "$WP_PATH/wp-config.php" 2>/dev/null || true)"
+    OWNER="$(stat -c '%U:%G' "$WP_PATH/wp-config.php" 2>/dev/null || true)"
+
+    if [[ "$MODE" == "640" && "$OWNER" == "root:${WEBSERVER_GROUP}" ]]; then
+        log_success "  wp-config.php permissions valid ($OWNER $MODE)"
+    else
+        log_warn "  Unexpected wp-config.php ownership/mode: $OWNER $MODE"
+    fi
+
+    if grep -q "DISALLOW_FILE_EDIT" "$WP_PATH/wp-config.php"; then
+        log_success "  DISALLOW_FILE_EDIT configured"
+    else
+        log_error "  DISALLOW_FILE_EDIT missing"
+        VALIDATION_FAILED=1
+    fi
+
+    if [[ -f "$WP_PATH/wp-content/uploads/.htaccess" ]]; then
+        log_success "  uploads PHP-execution protection present"
+    else
+        log_warn "  uploads .htaccess not present"
+    fi
 done
 
-log_success "WordPress security hardening complete!"
+if command -v apache2ctl >/dev/null 2>&1; then
+    log_info "Checking Apache configuration..."
+    if apache2ctl configtest; then
+        log_success "Apache configuration test passed"
+    else
+        log_error "Apache configuration test failed"
+        VALIDATION_FAILED=1
+    fi
+fi
+
+# Reload Apache so changed .htaccess/config state is used by new requests.
+if systemctl is-active --quiet apache2 2>/dev/null; then
+    if systemctl reload apache2; then
+        log_success "Apache reloaded successfully"
+    else
+        log_warn "Apache reload failed. Existing server process was left running."
+        VALIDATION_FAILED=1
+    fi
+fi
 
 # ==============================================================================
-# 11. POST-HARDENING STEPS
+# 11. SUMMARY
 # ==============================================================================
 
-section "POST-HARDENING MANUAL STEPS"
+section "WORDPRESS HARDENING SUMMARY"
 
-log_info "Complete these steps to finalize WordPress hardening:"
-echo ""
-log_info "1. Login to WordPress admin panel"
-log_info "   https://yoursite.com/wp-admin"
-echo ""
-log_info "2. Disable XML-RPC (if not using mobile apps):"
-log_info "   Settings → Writing → Uncheck 'Enable the WordPress, Movable Type, and TypePad XML-RPC publishing protocols'"
-echo ""
-log_info "3. Set automatic updates:"
-log_info "   Dashboard → Updates → Configure automatic updates"
-echo ""
-log_info "4. Audit user roles:"
-log_info "   Users → Edit each user → Ensure proper role assignment"
-echo ""
-log_info "5. Review active plugins:"
-log_info "   Plugins → Deactivate/delete unused plugins"
-echo ""
-log_info "6. Review active themes:"
-log_info "   Appearance → Themes → Delete unused themes"
-echo ""
-log_info "7. Configure backups:"
-log_info "   Install backup plugin: UpdraftPlus, BackWPup, or similar"
-echo ""
-log_info "8. Enable 2FA (Two-Factor Authentication):"
-log_info "   Install: Google Authenticator, Authy, or similar"
-echo ""
-log_info "9. Monitor security:"
-log_info "   Install: Wordfence, Sucuri, or iThemes Security"
-echo ""
-log_info "10. Regular updates:"
-log_info "    Check for updates weekly: Dashboard → Updates"
-echo ""
+echo "Supported targets:"
+echo "  - Linux Mint 21.x"
+echo "  - Ubuntu 22.04 LTS"
+echo "  - Ubuntu 24.04 LTS"
+echo
+echo "Installations processed: ${#WP_INSTALLS[@]}"
+echo "Backup location:        $BACKUP_ROOT"
+echo
+echo "Applied:"
+echo "  - Disabled WordPress theme/plugin source editor"
+echo "  - Disabled WordPress debug display"
+echo "  - Enabled automatic WordPress core updates"
+echo "  - Protected wp-config.php as root:www-data 0640"
+echo "  - Standardized directories/files to 0755/0644"
+echo "  - Kept uploads writable by www-data"
+echo "  - Disabled PHP execution in wp-content/uploads"
+echo "  - Disabled XML-RPC at Apache level"
+echo "  - Protected configuration/readme files"
+echo "  - Disabled directory listings"
+echo "  - Added security/update helper commands"
+echo
+echo "Useful checks:"
+for WP_PATH in "${WP_INSTALLS[@]}"; do
+    echo "  wordpress-security-check '$WP_PATH'"
+    echo "  sudo wordpress-update '$WP_PATH'"
+done
 
-section "WORDPRESS HARDENING COMPLETE"
+if [[ "$VALIDATION_FAILED" -ne 0 ]]; then
+    echo
+    log_warn "Hardening completed with one or more validation warnings/errors."
+    log_warn "Review the messages above before treating the installation as ready."
+    exit 1
+fi
 
-log_success "WordPress installations hardened!"
-log_info ""
+echo
+log_success "WordPress hardening completed successfully."
