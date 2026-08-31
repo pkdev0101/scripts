@@ -10,6 +10,20 @@
     security descriptors are still captured (via sc.exe sdshow, a few hundred
     cheap queries) because that is where service-hijack privesc shows up.
 
+    v2 CHANGES
+      - C:\Users, C:\inetpub and loose files at the drive root are now collected.
+        Planted "prohibited files" (creditcards.txt, media, hacking tools) live
+        in user profiles; the old root list could not see them at all.
+      - Should-SkipDir trailing-separator bug fixed. Exclusions ending in '\'
+        never matched the folder itself, only its children, so excluded folders
+        had their own files collected while subfolders were skipped.
+      - \Windows\Temp\ deliberately REMOVED from the exclusion list. Dropped
+        payloads land there constantly.
+      - HKU / per-user hives are now walked for autorun keys. The old list was
+        HKLM-only, so per-user Run keys were invisible.
+      - files.csv gains a Preview column: the first 200 characters of small
+        text files, so a 27-byte creditcards.txt is self-evident in the report.
+
     Output is written to files.csv as the walk proceeds, so partial results
     survive an interrupt.
 
@@ -38,6 +52,8 @@ param(
     [switch]   $Hash,                   # SHA256 of executables
     [switch]   $Signature,              # Authenticode signature check (implied by -Hash)
     [switch]   $SkipAds,                # skip the alternate data stream check
+    [switch]   $SkipUsers,              # v2: do not walk C:\Users (faster, but blind to planted files)
+    [switch]   $NoPreview,              # v2: do not capture text previews of small files
     [switch]   $SkipSystem,             # filesystem only
     [switch]   $SystemOnly,             # services/tasks/registry/accounts only
     [int]      $ProgressMs   = 500,     # progress refresh interval in ms
@@ -113,6 +129,20 @@ Log "Elevated: $elev" $(if ($elev) { 'Green' } else { 'Yellow' })
 # ---------------------------------------------------------------------------
 if (-not $Roots -or $Roots.Count -eq 0) {
     $Roots = @($env:SystemRoot, $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramData)
+
+    # v2: user profiles are where planted prohibited files almost always live.
+    # Profile churn is handled by the $ExcludeDir additions below, not by
+    # skipping the tree wholesale.
+    if (-not $SkipUsers) {
+        $usersRoot = Join-Path $env:SystemDrive 'Users'
+        if (Test-Path -LiteralPath $usersRoot) { $Roots += $usersRoot }
+    }
+
+    # v2: other common drop locations outside the four original roots
+    foreach ($extra in @('inetpub','Temp','PerfLogs','Intel','Scripts','Tools','Share','Shares')) {
+        $p = Join-Path $env:SystemDrive $extra
+        if (Test-Path -LiteralPath $p) { $Roots += $p }
+    }
 }
 $Roots = @($Roots | Where-Object { $_ -and (Test-Path -LiteralPath $_) })
 if (-not $SystemOnly -and $Roots.Count -eq 0) { Log "FATAL: no valid roots" 'Red'; exit 1 }
@@ -146,7 +176,8 @@ function Normalize-Path([string]$p) {
 # Exclusions - churn that differs between any two boots
 # ---------------------------------------------------------------------------
 $ExcludeDir = @(
-    '\Windows\Logs\','\Windows\Temp\','\Windows\Prefetch\','\Windows\Debug\',
+    # v2: \Windows\Temp\ intentionally NOT excluded - dropped payloads land there.
+    '\Windows\Logs\','\Windows\Prefetch\','\Windows\Debug\',
     '\Windows\SoftwareDistribution\','\Windows\Panther\','\Windows\Installer\',
     '\Windows\ServiceProfiles\','\Windows\Servicing\','\Windows\CbsTemp\',
     '\Windows\System32\winevt\','\Windows\System32\config\','\Windows\System32\LogFiles\',
@@ -155,16 +186,59 @@ $ExcludeDir = @(
     '\Windows\assembly\temp\','\ProgramData\Microsoft\Windows Defender\',
     '\ProgramData\Microsoft\Windows\WER\','\ProgramData\Microsoft\Search\',
     '\ProgramData\Microsoft\Diagnosis\','\ProgramData\USOShared\','\ProgramData\USOPrivate\',
-    '\ProgramData\Package Cache\','\ProgramData\Microsoft\Crypto\','\ProgramData\Microsoft\Network\'
+    '\ProgramData\Package Cache\','\ProgramData\Microsoft\Crypto\','\ProgramData\Microsoft\Network\',
+    # v2: per-profile churn. Deliberately does NOT exclude \AppData\Local\Temp\
+    # or \AppData\Roaming\ - both are prime persistence and payload locations.
+    '\AppData\Local\Microsoft\Windows\INetCache\',
+    '\AppData\Local\Microsoft\Windows\WebCache\',
+    '\AppData\Local\Microsoft\Windows\Explorer\',
+    '\AppData\Local\Microsoft\Windows\History\',
+    '\AppData\Local\Microsoft\Edge\User Data\',
+    '\AppData\Local\Google\Chrome\User Data\',
+    '\AppData\Local\Packages\','\AppData\Local\CrashDumps\',
+    '\AppData\Local\ConnectedDevicesPlatform\','\AppData\Local\PlaceholderTileLogoFolder\'
 )
 $ExcludeExt = @('.log','.etl','.evtx','.tmp','.dmp','.bak','.old','.pf','.blf','.regtrans-ms','.jrs','.chk')
 $ExeExt     = @('.exe','.dll','.sys','.scr','.ocx','.cpl','.drv','.msi','.msc','.com',
                 '.ps1','.psm1','.bat','.cmd','.vbs','.vbe','.js','.jse','.wsf','.wsh','.hta','.jar','.py')
 
+# v2: small text-ish files get their first 200 chars captured into files.csv.
+# A 27-byte file called creditcards.txt that shows its own contents in the
+# report needs no follow-up investigation - you read the line and act.
+$PreviewExt      = @('.txt','.csv','.ini','.cfg','.conf','.log','.md','.json','.xml','.bat','.cmd','.ps1','.vbs','.js','.sh','.reg','.htm','.html','.sql','.yml','.yaml')
+$PreviewMaxBytes = 4096
+$PreviewChars    = 200
+
 function Should-SkipDir([string]$full) {
-    foreach ($e in $ExcludeDir)   { if ($full.IndexOf($e, [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true } }
+    # v2 FIX: every $ExcludeDir pattern ends in '\', but DirectoryInfo.FullName
+    # does not. IndexOf('\Windows\Temp\') against 'C:\Windows\Temp' returned -1,
+    # so the folder itself was walked and only its SUBfolders were skipped.
+    # Every exclusion was silently half-working. Probe with a trailing separator.
+    $probe = if ($full.EndsWith('\')) { $full } else { $full + '\' }
+    foreach ($e in $ExcludeDir)   { if ($probe.IndexOf($e, [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true } }
     foreach ($x in $ExcludeRoots) { if ($full.StartsWith($x, [StringComparison]::OrdinalIgnoreCase))    { return $true } }
     return $false
+}
+
+# v2: capture the leading bytes of a small text file for the report.
+function Get-FilePreview([IO.FileInfo]$file) {
+    if ($NoPreview) { return '' }
+    if ($file.Length -eq 0 -or $file.Length -gt $PreviewMaxBytes) { return '' }
+    if ($PreviewExt -notcontains $file.Extension.ToLowerInvariant()) { return '' }
+    try {
+        $fs = New-Object IO.FileStream($file.FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read,
+                  ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+        try {
+            $buf = New-Object byte[] ([Math]::Min($file.Length, $PreviewMaxBytes))
+            $read = $fs.Read($buf, 0, $buf.Length)
+            $txt = [Text.Encoding]::UTF8.GetString($buf, 0, $read)
+        } finally { $fs.Dispose() }
+        # collapse whitespace, drop control chars, truncate
+        $txt = ($txt -replace '[\x00-\x08\x0B\x0C\x0E-\x1F]', '') -replace '\s+', ' '
+        $txt = $txt.Trim()
+        if ($txt.Length -gt $PreviewChars) { $txt = $txt.Substring(0, $PreviewChars) + '...' }
+        return $txt
+    } catch { return '' }
 }
 
 function Test-RecentFileInfo([IO.FileInfo]$file) {
@@ -179,7 +253,7 @@ function Test-RecentFileInfo([IO.FileInfo]$file) {
 # ---------------------------------------------------------------------------
 $filesCsv = Join-Path $OutDir 'files.csv'
 $writer = New-Object System.IO.StreamWriter($filesCsv, $false, [Text.Encoding]::UTF8)
-$writer.WriteLine('"Path","Type","Size","Created","Written","Attr","Sha256","Signed"')
+$writer.WriteLine('"Path","Type","Size","Created","Written","Attr","Sha256","Signed","Preview"')
 
 function CsvLine([object[]]$f) { ($f | ForEach-Object { '"' + (([string]$_) -replace '"','""') + '"' }) -join ',' }
 
@@ -194,6 +268,24 @@ if (-not $SystemOnly) {
     Banner 'Phase 1/2: Filesystem inventory'
     Log "Roots: $($Roots -join ' | ')"
     if ($ExcludeRoots) { Log "Excluding: $($ExcludeRoots -join ' | ')" }
+
+    # v2: loose files sitting directly at the drive root (C:\payload.exe,
+    # C:\passwords.txt) belong to no root above. Enumerate that one level
+    # explicitly without recursing into Windows/Users/etc a second time.
+    try {
+        $rootDi = New-Object System.IO.DirectoryInfo ($env:SystemDrive + '\')
+        foreach ($f in $rootDi.EnumerateFiles()) {
+            $ext = $f.Extension.ToLowerInvariant()
+            if ($ExcludeExt -contains $ext) { continue }
+            if (-not (Test-RecentFileInfo $f)) { continue }
+            $writer.WriteLine((CsvLine @(
+                (Normalize-Path $f.FullName), 'F', $f.Length,
+                $f.CreationTimeUtc.ToString('o'), $f.LastWriteTimeUtc.ToString('o'),
+                $f.Attributes.ToString(), '', '', (Get-FilePreview $f)
+            )))
+            $entryCount++
+        }
+    } catch { LogErr 'driveroot' $_.Exception.Message }
 
     $stack = New-Object 'System.Collections.Generic.Stack[string]'
     foreach ($r in $Roots) { $stack.Push($r) }
@@ -219,7 +311,7 @@ if (-not $SystemOnly) {
                 $writer.WriteLine((CsvLine @(
                     (Normalize-Path $sub.FullName), 'D', 0,
                     $sub.CreationTimeUtc.ToString('o'), $sub.LastWriteTimeUtc.ToString('o'),
-                    $sub.Attributes.ToString(), '', ''
+                    $sub.Attributes.ToString(), '', '', ''
                 )))
                 $entryCount++
             }
@@ -267,10 +359,12 @@ if (-not $SystemOnly) {
                     } catch {}
                 }
 
+                $preview = Get-FilePreview $f
+
                 $writer.WriteLine((CsvLine @(
                     $np, 'F', $f.Length,
                     $f.CreationTimeUtc.ToString('o'), $f.LastWriteTimeUtc.ToString('o'),
-                    $f.Attributes.ToString(), $sha, $signed
+                    $f.Attributes.ToString(), $sha, $signed, $preview
                 )))
                 $entryCount++
             }
@@ -293,7 +387,7 @@ if (-not $SystemOnly) { Log "  alternate data streams found: $($ads.Count)" }
 # PHASE 2: system state - each step isolated so one failure won't kill the run
 # ---------------------------------------------------------------------------
 $steps = @('services','service DLLs','drivers','scheduled tasks','autorun registry',
-           'WMI persistence','accounts','groups','listeners','shares','firewall','hosts')
+           'WMI persistence','startup folders','accounts','groups','listeners','shares','firewall','hosts')
 $stepIdx = 0
 function Step([string]$name) {
     $script:stepIdx++
@@ -376,6 +470,26 @@ Try-Step 'autorun registry' {
      'HKLM:\SOFTWARE\Microsoft\Active Setup\Installed Components'
      'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\Credential Providers'
     )
+    # v2: the list above is HKLM-only, so per-user Run keys - a classic and
+    # heavily used persistence spot - were completely invisible. Mount HKU and
+    # add the per-user equivalents for every loaded profile hive.
+    $userSubKeys = @(
+        'SOFTWARE\Microsoft\Windows\CurrentVersion\Run'
+        'SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce'
+        'SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer\Run'
+        'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Windows'
+        'SOFTWARE\Microsoft\Command Processor'
+        'SOFTWARE\Classes\exefile\shell\open\command'
+        'Environment'
+    )
+    if (-not (Get-PSDrive -Name HKU -ErrorAction SilentlyContinue)) {
+        $null = New-PSDrive -Name HKU -PSProvider Registry -Root HKEY_USERS -ErrorAction SilentlyContinue
+    }
+    foreach ($sid in (Get-ChildItem 'HKU:\' -ErrorAction SilentlyContinue |
+                      Where-Object { $_.PSChildName -match '^S-1-5-21-' -and $_.PSChildName -notmatch '_Classes$' })) {
+        foreach ($sub in $userSubKeys) { $autoKeys += "HKU:\$($sid.PSChildName)\$sub" }
+    }
+
     $keys = New-Object System.Collections.Generic.List[string]
     foreach ($k in $autoKeys) {
         if (Test-Path $k) {
@@ -407,6 +521,25 @@ Try-Step 'WMI persistence' {
     Get-CimInstance -Namespace root\subscription -ClassName __FilterToConsumerBinding -ErrorAction SilentlyContinue |
         Select-Object @{n='Binding';e={ Normalize-Text ($_ | Out-String) }} |
         Export-Csv (Join-Path $sysDir 'wmi_bindings.csv') -NoTypeInformation -Encoding UTF8
+}
+
+Try-Step 'startup folders' {
+    # v2: shell:startup for all users and each profile. Cheap, and a very
+    # common persistence spot that the registry keys above do not cover.
+    $startupDirs = @(Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\StartUp')
+    $usersBase = Join-Path $env:SystemDrive 'Users'
+    if (Test-Path -LiteralPath $usersBase) {
+        Get-ChildItem $usersBase -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+            $startupDirs += (Join-Path $_.FullName 'AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup')
+        }
+    }
+    $startupDirs | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object {
+        $d = $_
+        Get-ChildItem -LiteralPath $d -File -ErrorAction SilentlyContinue | ForEach-Object {
+            [pscustomobject]@{ Folder=(Normalize-Path $d); Item=$_.Name; Size=$_.Length
+                               Written=$_.LastWriteTimeUtc.ToString('o') }
+        }
+    } | Sort-Object Folder,Item | Export-Csv (Join-Path $sysDir 'startupfolders.csv') -NoTypeInformation -Encoding UTF8
 }
 
 Try-Step 'accounts' {

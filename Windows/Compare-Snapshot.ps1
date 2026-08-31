@@ -7,6 +7,37 @@
     on file additions/removals/modifications, persistence mechanisms, and
     baseline-independent heuristics.
 
+    v2 CHANGES
+      SCORING
+        - ServiceWeakPermissions no longer flags the stock Windows service ACL.
+          The old regex listed CC (QUERY_CONFIG) and SW (ENUMERATE_DEPENDENTS)
+          as dangerous - both appear in the default ACE granted to IU/SU on
+          almost every service, producing ~192 identical false positives. It
+          also omitted DC (CHANGE_CONFIG), the actual privesc primitive.
+          Replaced with a real ACE parser.
+        - KnownAppNoise regex used [\\Core|Update]* - a character class, not a
+          group. EdgeWebView never matched (734 false positives), while
+          \Microsoft\Edgerrat\ DID match and was silently suppressed.
+        - Get-FileRiskScore tested \Windows\ and \Program Files against paths
+          that Normalize-Path had already rewritten to %WINDIR% / %PF%. Those
+          branches were dead code, including the discount for legitimate
+          Program Files content.
+      NEW DETECTIONS
+        - ServiceDllHijack: any modified ServiceDll is HIGH, unconditionally.
+          There is no benign reason for one to change. mpssvc.dll -> mpsvc.dll
+          previously scored 12/100 (LOW).
+        - SecurityServiceDisabled: firewall / Defender / EventLog stopped or
+          disabled. Previously produced no finding at all.
+        - Prohibited content scoring: keyword, tool-name and type-vs-location
+          rules for planted data files. A .txt scored 0 on the old extension
+          table and could never rank.
+        - Correlation pass: anything referenced by two or more independent
+          sources is promoted, regardless of its individual score.
+      REPORTING
+        - New files-prohibited.txt, listed first.
+        - files-added-suspicious-data.txt is now sorted (it was raw hashtable
+          order, which buried creditcards.txt at entry 431 of 1030).
+
     LIBRARY LAYOUT (created by -Import):
         <Library>\
             index.csv
@@ -216,11 +247,16 @@ function Get-FileRiskScore {
     elseif ($type -eq 'D')                          { $score += 3  }  # directory
 
     # Path location risk
-    if     ($path -match '(?i)\\System32\\|\\SysWOW64\\|\\Drivers\\') { $score += 20 }
-    elseif ($path -match '(?i)\\Windows\\(?!System|Help|IME)')       { $score += 15 }
+    # v2 FIX: paths arrive already normalized by Collect-Snapshot (%WINDIR%,
+    # %PF%, %PF86%, %PD%, %SYSDRV%). The old '\Windows\' and '\Program Files'
+    # tests could never match, so two branches - including the discount for
+    # legitimate Program Files content - were dead code.
+    if     ($path -match '(?i)\\System32\\|\\SysWOW64\\|\\Drivers\\')      { $score += 20 }
     elseif ($path -match '(?i)\\Temp\\|\\AppData\\Roaming\\|\\AppData\\Local\\Temp') { $score += 12 }
+    elseif ($path -match '(?i)^%WINDIR%\\(?!System|Help|IME|Fonts)')       { $score += 15 }
     elseif ($path -match '(?i)\\Users\\[^\\]+\\(?!AppData|Desktop|Documents|Downloads)') { $score += 10 }
-    elseif ($path -match '(?i)\\ProgramFiles\\[^\\]*\\|\\Program Files')  { $score -= 5 }
+    elseif ($path -match '(?i)^%SYSDRV%\\[^\\]+$')                       { $score += 15 }  # loose file at drive root
+    elseif ($path -match '(?i)^%PF%\\|^%PF86%\\')                        { $score -= 5  }
 
     # Signature status
     if     ($FileRow.Signed -eq 'Invalid' -or $FileRow.SignedSus -eq 'Invalid') { $score += 15 }
@@ -232,12 +268,17 @@ function Get-FileRiskScore {
     if ($FileRow.Attr -match 'System') { $score += 8  }
 
     # Recency (added/modified very recently = higher risk)
+    # v2: wrapped - an unparseable timestamp used to throw under
+    # $ErrorActionPreference='Stop' and kill the whole run.
     if ($FileRow.Written) {
-        $written = [datetime]::Parse($FileRow.Written)
-        $daysSince = (Get-Date).ToUniversalTime() - $written
-        if ($daysSince.TotalDays -lt 1)  { $score += 15 }
-        elseif ($daysSince.TotalDays -lt 7)  { $score += 8  }
-        elseif ($daysSince.TotalDays -lt 30) { $score += 3  }
+        try {
+            $written = [datetime]::Parse($FileRow.Written, [Globalization.CultureInfo]::InvariantCulture,
+                                         [Globalization.DateTimeStyles]::RoundtripKind)
+            $daysSince = (Get-Date).ToUniversalTime() - $written
+            if     ($daysSince.TotalDays -lt 1)  { $score += 15 }
+            elseif ($daysSince.TotalDays -lt 7)  { $score += 8  }
+            elseif ($daysSince.TotalDays -lt 30) { $score += 3  }
+        } catch { }
     }
 
     # LowSignal paths (patch noise) reduce score
@@ -285,6 +326,76 @@ function Get-ServiceRiskScore {
     if ($name -match '(?i)root|system|admin|kernel')     { $score += 15 }
 
     return [Math]::Max(0, [Math]::Min(100, $score))
+}
+
+# ---------------------------------------------------------------------------
+# v2: PROHIBITED / ANOMALOUS CONTENT
+# ---------------------------------------------------------------------------
+# "Prohibited" is a different axis from "malicious". The extension table in
+# Get-FileRiskScore only rewards executables, so a planted creditcards.txt or
+# an .mp3 scored near zero and could never surface. This scores content and
+# type-vs-location instead, and is reported separately.
+#
+# The location rules matter as much as the keyword list: a keyword list only
+# catches what you thought of, but "a .txt directly under %WINDIR%" or "an
+# archive in a service directory" is anomalous regardless of its name.
+# ---------------------------------------------------------------------------
+# Matched case-insensitively against the FILE NAME only, as regexes.
+# Deliberately narrow: a bare 'card' would hit discard.dll. Always confirm
+# a hit against the README before deleting anything.
+$ProhibitedName = @(
+    'credit.?card','\bcards?\b','passw','\bpwd\b','\bssn\b','social.?sec'
+    '\bbank\b','account.?num','secret','confidential','payroll','salar'
+    'id_rsa','\.pem$','\.ppk$','\.kdbx$','shadow','\bhashes?\b','\bntds\b'
+    '\bhack','crack','keygen','warez','\bloot\b','stolen','exfil','backdoor'
+)
+$ProhibitedTool = @(
+    'nmap','zenmap','netcat','\bncat\b','\bnc\.exe$','mimikatz','\bcain\b','\babel\b'
+    '\bjohn\.exe$','hydra','hashcat','ophcrack','psexec','pwdump','fgdump'
+    'wireshark','tcpdump','ettercap','cheatengine','keylog','\brat\b'
+    'metasploit','msfvenom','armitage','sqlmap','aircrack','responder'
+    'bloodhound','sharphound','rubeus','seatbelt','winpeas','nishang','lazagne'
+)
+$ProhibitedMediaExt   = @('.mp3','.mp4','.avi','.mkv','.mov','.wmv','.flac','.wav','.m4a','.m4v','.mpg','.mpeg','.ogg','.torrent','.iso')
+$ProhibitedArchiveExt = @('.zip','.rar','.7z','.tar','.gz','.bz2','.cab','.ace')
+$ProhibitedDocExt     = @('.txt','.doc','.docx','.xls','.xlsx','.ppt','.pptx','.pdf','.csv','.rtf','.odt','.one')
+$ProhibitedImageExt   = @('.jpg','.jpeg','.png','.gif','.bmp','.webp')
+
+function Get-ProhibitedScore {
+    param([object]$FileRow)
+    $score = 0
+    $tags  = New-Object System.Collections.Generic.List[string]
+    $path  = [string]$FileRow.Path
+    if (-not $path -or $FileRow.Type -eq 'D') { return [pscustomobject]@{ Score=0; Tags='' } }
+    $leaf  = [IO.Path]::GetFileName($path)
+    $ext   = [IO.Path]::GetExtension($path).ToLowerInvariant()
+    $inSystemTree = ($path -match '(?i)^%WINDIR%\\|^%PF%\\|^%PF86%\\|^%PD%\\')
+
+    foreach ($k in $ProhibitedTool) {
+        if ($leaf -match "(?i)$k") { $score += 55; $tags.Add("tool:$($k -replace '[\\^$]|\\b','')"); break }
+    }
+    foreach ($k in $ProhibitedName) {
+        if ($leaf -match "(?i)$k") { $score += 45; $tags.Add("name:$($k -replace '[\\^$]|\\b','')"); break }
+    }
+
+    if     ($ProhibitedMediaExt   -contains $ext) { $score += 40; $tags.Add('media')   }
+    elseif ($ProhibitedArchiveExt -contains $ext) { $score += 20; $tags.Add('archive') }
+
+    # Documents and images are unremarkable in a profile, anomalous in a
+    # system tree. Type-vs-location, not type alone.
+    if ($ProhibitedDocExt -contains $ext -and $inSystemTree) { $score += 30; $tags.Add('doc-in-system-path') }
+    if ($ProhibitedImageExt -contains $ext -and $path -match '(?i)^%WINDIR%\\') { $score += 20; $tags.Add('image-in-windows') }
+
+    # Loose file sitting directly in a profile root or at the drive root
+    if ($path -match '(?i)\\Users\\[^\\]+\\[^\\]+$') { $score += 15; $tags.Add('profile-root') }
+    if ($path -match '(?i)^%SYSDRV%\\[^\\]+$')          { $score += 20; $tags.Add('drive-root')   }
+
+    # Preview text that looks like harvested data (collector v2 supplies this)
+    if ($FileRow.Preview -and $FileRow.Preview -match '(?i)(\d[ -]?){13,16}|password|passwd|BEGIN (RSA|OPENSSH|PRIVATE)|\bcvv\b|\bssn\b|\bpin\b') {
+        $score += 35; $tags.Add('preview-content')
+    }
+
+    return [pscustomobject]@{ Score = [Math]::Min(100, $score); Tags = ($tags -join ',') }
 }
 
 function Get-RiskLevel {
@@ -619,7 +730,9 @@ if (-not $HeuristicsOnly) {
             $risk = Get-FileRiskScore $r 'ADDED'
             $row = [pscustomobject]@{
                 Path=$p; Type=$r.Type; Size=$r.Size; Created=$r.Created; Written=$r.Written
-                Attr=$r.Attr; Sha256=$r.Sha256; Signed=$r.Signed; LowSignal=$isLow; RiskScore=$risk; RiskLevel=(Get-RiskLevel $risk)
+                Attr=$r.Attr; Sha256=$r.Sha256; Signed=$r.Signed
+                Preview=$r.Preview                       # v2: collector-supplied text peek
+                LowSignal=$isLow; RiskScore=$risk; RiskLevel=(Get-RiskLevel $risk)
             }
             $added.Add($row)
             if (-not $isLow) { $addHi.Add($row) }
@@ -701,6 +814,28 @@ $heur = New-Object System.Collections.Generic.List[object]
 function Add-Finding($sev,$cat,$item,$why){$heur.Add([pscustomobject]@{Severity=$sev;Category=$cat;Item=$item;Why=$why})}
 $sysPath = Join-Path $Suspect 'system'
 
+# v2: service rights that actually matter, and the SIDs that should never hold
+# them. DC (change config) is the one the old rule forgot.
+# Rights are TIERED. Granting START/STOP to Interactive or Authenticated Users
+# is stock behaviour on dozens of Windows services (Appinfo, FontCache,
+# msiserver, Dnscache...) - treating it as HIGH just rebuilds the noise problem
+# from the other direction. Only config/ownership rights are actual privesc.
+$CriticalServiceRights = [ordered]@{
+    'DC' = 'CHANGE_CONFIG'      # repoint the service binary  <- the privesc primitive
+    'WD' = 'WRITE_DAC'          # rewrite the ACL, then do the above
+    'WO' = 'WRITE_OWNER'
+    'SD' = 'DELETE'
+}
+$MinorServiceRights = [ordered]@{
+    'RP' = 'START'
+    'WP' = 'STOP'
+    'DT' = 'PAUSE_CONTINUE'
+}
+# Any non-admin principal holding a critical right is HIGH.
+$UntrustedSids = @('BU','AU','IU','SU','WD','AN','S-1-1-0','S-1-5-32-545','S-1-5-11')
+# START/STOP is only reported (as MED) for these two, where it is never stock.
+$WideOpenSids  = @('WD','AN','S-1-1-0')
+
 if (Test-Path (Join-Path $sysPath 'services.csv')) {
     Import-Csv (Join-Path $sysPath 'services.csv') | ForEach-Object {
         $p=$_.PathName; if (-not $p){return}
@@ -709,10 +844,77 @@ if (Test-Path (Join-Path $sysPath 'services.csv')) {
         if ($p -notmatch '^"' -and $p -match '\s.*\\') { Add-Finding 'MED' 'UnquotedServicePath' $_.Name $p }
         if ($_.StartName -and $_.StartName -notmatch '(?i)LocalSystem|LocalService|NetworkService|NT AUTHORITY|NT SERVICE') {
             Add-Finding 'MED' 'ServiceOddAccount' $_.Name $_.StartName }
-        if ($_.Sddl -match '(?i)\(A;[^)]*(?:RP|WP|DT|CC|SW|WD|WO)[^)]*;(?:BU|AU|IU|WD)\)') {
-            Add-Finding 'HIGH' 'ServiceWeakPermissions' $_.Name $_.Sddl }
+        # v2 FIX: the old one-shot regex listed CC and SW as dangerous rights.
+        # In a service SDDL, CC = SERVICE_QUERY_CONFIG and SW =
+        # SERVICE_ENUMERATE_DEPENDENTS - both read-only, and both present in the
+        # stock ACE (A;;CCLCSWLOCRRC;;;IU) that ships on nearly every service.
+        # That single mistake produced ~192 findings on a clean-ish image, 92 of
+        # them byte-identical. It also omitted DC (SERVICE_CHANGE_CONFIG), which
+        # is the right that actually lets you repoint a service binary.
+        # Parse the ACE properly: (type;flags;rights;objguid;inheritguid;sid)
+        # Parse the DACL only. The SACL (S:...) legitimately audits Everyone
+        # with full rights, which is not a permissions weakness.
+        $svcSddl = ($_.Sddl -split '(?=S:)')[0]
+        $svcName = $_.Name
+        if ($svcSddl) {
+            foreach ($aceMatch in [regex]::Matches($svcSddl, '\(([^)]*)\)')) {
+                $fields = $aceMatch.Groups[1].Value -split ';'
+                if ($fields.Count -lt 6)      { continue }
+                if ($fields[0] -notin @('A','OA')) { continue }   # allow ACEs only; 'AU' is audit
+                $rights = $fields[2]
+                $sid    = $fields[5]
+                if ($UntrustedSids -notcontains $sid) { continue }
+                $crit = @($CriticalServiceRights.Keys | Where-Object { $rights -like "*$_*" })
+                if ($crit.Count) {
+                    $desc = ($crit | ForEach-Object { $CriticalServiceRights[$_] }) -join ', '
+                    Add-Finding 'HIGH' 'ServiceWeakPermissions' $svcName "$sid granted: $desc"
+                }
+                elseif ($WideOpenSids -contains $sid) {
+                    $minor = @($MinorServiceRights.Keys | Where-Object { $rights -like "*$_*" })
+                    if ($minor.Count) {
+                        $desc = ($minor | ForEach-Object { $MinorServiceRights[$_] }) -join ', '
+                        Add-Finding 'MED' 'ServiceControllableByEveryone' $svcName "$sid granted: $desc"
+                    }
+                }
+            }
+        }
     }
 }
+# v2: ServiceDll hijack. There is no legitimate reason for a Windows service's
+# backing DLL to change path, so this is unconditionally HIGH regardless of what
+# the new value looks like. mpssvc.dll -> mpsvc.dll (a one-character typosquat
+# that disables the firewall) scored 12/100 under the old registry scorer,
+# because that scorer looks for 'Services\' in a Key that holds a bare service
+# name, and for keywords like 'powershell' that a DLL swap never contains.
+if ($sdll) {
+    $sdll | Where-Object { $_.Change -eq 'MODIFIED' } | ForEach-Object {
+        Add-Finding 'HIGH' 'ServiceDllHijack' $_.Key $_.Detail
+    }
+}
+
+# v2: defensive sabotage. Disabling the firewall or Defender is the single most
+# common injection in these images and previously produced no finding at all -
+# Get-ServiceRiskScore gave it MODIFIED (+10) and nothing else.
+$ProtectedServices = 'mpssvc|WinDefend|WdNisSvc|WdFilter|SecurityHealthService|wscsvc|Sense|EventLog|Schedule|BFE|wuauserv|CryptSvc|Dnscache|LanmanServer'
+if ($svc) {
+    $svc | Where-Object {
+        $_.Change -eq 'MODIFIED' -and $_.Key -match "(?i)^($ProtectedServices)$" -and
+        $_.Detail -match '(?i)-> \[Disabled\]|-> \[Stopped\]'
+    } | ForEach-Object { Add-Finding 'HIGH' 'SecurityServiceDisabled' $_.Key $_.Detail }
+
+    # A svchost group change is how -p (protected process) gets quietly dropped
+    $svc | Where-Object {
+        $_.Change -eq 'MODIFIED' -and $_.Detail -match '(?i)PathName\s*:' -and $_.Detail -match '(?i)svchost'
+    } | ForEach-Object { Add-Finding 'HIGH' 'ServiceHostGroupChanged' $_.Key $_.Detail }
+}
+
+# v2: startup folder contents (collector v2 emits startupfolders.csv)
+if (Test-Path (Join-Path $sysPath 'startupfolders.csv')) {
+    Import-Csv (Join-Path $sysPath 'startupfolders.csv') |
+        Where-Object { $_.Item -notmatch '(?i)^desktop\.ini$' } |
+        ForEach-Object { Add-Finding 'MED' 'StartupFolderItem' "$($_.Folder)\$($_.Item)" "$($_.Size) bytes, written $($_.Written)" }
+}
+
 if (Test-Path (Join-Path $sysPath 'autoruns.csv')) {
     Import-Csv (Join-Path $sysPath 'autoruns.csv') | Where-Object {
         $_.Value -match '(?i)\\Temp\\|\\AppData\\|%PD%|\\Users\\|\\Public\\|powershell|cmd\.exe|wscript|cscript|mshta|rundll32|regsvr32|certutil'
@@ -775,7 +977,18 @@ if (-not $HeuristicsOnly) {
     # Known application roots that generate large volumes of legitimate
     # non-executable files (images, locale paks, JS bundles, etc.).
     # Everything NOT in one of these roots is treated as suspicious.
-    $KnownAppNoise = '(?i)\\Steam\\|\\Microsoft\\Edge[\\Core|Update]*\\|\\Google\\Chrome\\|\\Mozilla Firefox\\|\\WindowsApps\\|\\MicrosoftEdge'
+    # v2 FIX: the old pattern was
+    #   \\Microsoft\\Edge[\\Core|Update]*\\
+    # [\Core|Update]* is a CHARACTER CLASS, not a group. It matched Edge,
+    # EdgeCore and EdgeUpdate by accident, but NOT EdgeWebView (W/b/V/w are not
+    # in the class) - which is why 734 EdgeWebView files landed in the
+    # "suspicious" report. It also matched \Microsoft\Edgerrat\, i.e. an
+    # attacker could pick a folder name that got auto-suppressed.
+    #
+    # Keep the \Microsoft\ prefix requirement. It is the only reason a
+    # KidLogger install at %PF86%\Edge\ was not silently discarded as Edge
+    # noise. Do NOT "simplify" this to \Edge\.
+    $KnownAppNoise = '(?i)\\Steam\\|\\Microsoft\\Edge(Core|Update|WebView)?\\|\\Microsoft\\EdgeUpdate\\|\\Google\\Chrome\\|\\Google\\GoogleUpdater\\|\\Mozilla Firefox\\|\\WindowsApps\\|\\Reference Assemblies\\'
 
     # Partition high-signal non-exe additions:
     #   suspicious  = anything outside known noisy app directories
@@ -820,11 +1033,46 @@ if (-not $HeuristicsOnly) {
         } `
         -Limit 2000
 
+    # v2: PROHIBITED CONTENT - scored on content and type-vs-location rather
+    # than on executability, and reported first. Under the old extension table
+    # a planted creditcards.txt scored 28/100 and sat at entry 431 of 1030 in
+    # an unsorted report, between two EdgeWebView locale paks.
+    $prohibited = New-Object System.Collections.Generic.List[object]
+    foreach ($cand in @($addHi | Where-Object { $_.Type -eq 'F' })) {
+        $pr = Get-ProhibitedScore $cand
+        if ($pr.Score -ge 20) {
+            $cand | Add-Member -NotePropertyName ProhScore -NotePropertyValue $pr.Score -Force
+            $cand | Add-Member -NotePropertyName ProhTags  -NotePropertyValue $pr.Tags  -Force
+            # let it carry into the quick-scan top findings too
+            if ($pr.Score -gt [int]$cand.RiskScore) {
+                $cand | Add-Member -NotePropertyName RiskScore -NotePropertyValue $pr.Score -Force
+                $cand | Add-Member -NotePropertyName RiskLevel -NotePropertyValue (Get-RiskLevel $pr.Score) -Force
+            }
+            $prohibited.Add($cand)
+        }
+    }
+    @($prohibited) | Sort-Object @{e={$_.ProhScore};Descending=$true} |
+        Export-Csv (Join-Path $OutDir 'files_prohibited.csv') -NoTypeInformation -Encoding UTF8
+
+    Write-Report 'files-prohibited' 'PROHIBITED / ANOMALOUS CONTENT (READ FIRST)' `
+        @($prohibited | Sort-Object @{e={$_.ProhScore};Descending=$true}) `
+        'candidates - confirm against the README before deleting' `
+        { param($x)
+            $pv = if ($x.Preview) { "`n  Preview: $($x.Preview)" } else { '' }
+            "[$($x.ProhScore)] $($x.Path)`n  Tags   : $($x.ProhTags)`n  Size   : $($x.Size) bytes  Attr: $($x.Attr)  Written: $($x.Written)$pv"
+        } `
+        -Limit 500
+
     # Suspicious non-exe additions - data files outside known app directories
+    # v2: this call previously passed the array unsorted, so ordering was raw
+    # hashtable order. Sorted by risk now.
     Write-Report 'files-added-suspicious-data' 'Added Data Files in System/User Paths (REVIEW)' `
-        $addedNonExeSuspect `
+        @($addedNonExeSuspect | Sort-Object @{e={[int]$_.RiskScore};Descending=$true}) `
         'non-exe in %WINDIR%/%PD%/Users - read carefully' `
-        { param($x) "$($x.Path)`n  Size: $($x.Size) bytes  Attr: $($x.Attr)  Written: $($x.Written)" } `
+        { param($x)
+            $pv = if ($x.Preview) { "`n  Preview: $($x.Preview)" } else { '' }
+            "[$($x.RiskScore)] $($x.Path)`n  Size: $($x.Size) bytes  Attr: $($x.Attr)  Written: $($x.Written)$pv"
+        } `
         -Limit 2000
 
     # App-noise non-exe additions - Steam/Edge/Chrome image assets etc
@@ -950,6 +1198,85 @@ if (-not $HeuristicsOnly) {
             "$($x.Key)`n  Path       : $($d.Path)`n  Description: $($d.Description)"
         }
 }
+
+# ===========================================================================
+# v2: CORRELATION PASS
+# ===========================================================================
+# The highest-value rule in practice: anything referenced by two or more
+# INDEPENDENT sources is almost never noise, regardless of what it scored.
+#
+#   mpssvc          -> services-modified + servicedlls
+#   Kidlogger.exe   -> tasks-added + files-added + files-hidden + unsigned-exe
+#   Rubble          -> accounts + groups + a new profile-shaped directory
+#
+# One join surfaces all three without any hand-tuned scoring.
+# ---------------------------------------------------------------------------
+Head "Correlating findings across sources"
+
+$corr = @{}   # entity -> list of "source :: item"
+
+function Add-Corr([string]$entity, [string]$source, [string]$item) {
+    if (-not $entity) { return }
+    $e = $entity.ToLowerInvariant().Trim()
+    if ($e.Length -lt 4) { return }
+    if ($e -match '^(true|false|null|auto|manual|running|stopped|system|windows|microsoft)$') { return }
+    if (-not $corr.ContainsKey($e)) { $corr[$e] = New-Object System.Collections.Generic.List[string] }
+    $tag = "$source :: $item"
+    if (-not $corr[$e].Contains($tag)) { $corr[$e].Add($tag) }
+}
+
+# Pull file leaf names and account/service names out of any free text
+function Add-CorrFromText([string]$text, [string]$source, [string]$item) {
+    if (-not $text) { return }
+    foreach ($m in [regex]::Matches($text, '(?i)[^\s",;:()\[\]]+\.[a-z0-9]{2,4}\b')) {
+        Add-Corr ([IO.Path]::GetFileName($m.Value.Trim([char[]]@('\','"',',',';')))) $source $item
+    }
+    foreach ($m in [regex]::Matches($text, '(?i)MACHINE\\([\w .-]+)')) {
+        Add-Corr $m.Groups[1].Value $source $item
+    }
+}
+
+if (-not $HeuristicsOnly) {
+    foreach ($r in $addHi)   { Add-Corr ([IO.Path]::GetFileName($r.Path)) 'files-added' $r.Path
+                               if ($r.Type -eq 'D') { Add-Corr ([IO.Path]::GetFileName($r.Path.TrimEnd([char]'\'))) 'files-added-dir' $r.Path } }
+    foreach ($r in $chgHi)   { Add-Corr ([IO.Path]::GetFileName($r.Path)) 'files-modified' $r.Path }
+    foreach ($r in @($added | Where-Object { $_.Attr -match 'Hidden' })) { Add-Corr ([IO.Path]::GetFileName($r.Path)) 'files-hidden' $r.Path }
+    foreach ($r in $svc)     { Add-Corr $r.Key 'services' $r.Key; Add-CorrFromText $r.Detail 'services' $r.Key }
+    foreach ($r in $sdll)    { Add-Corr $r.Key 'servicedlls' $r.Key; Add-CorrFromText $r.Detail 'servicedlls' $r.Key }
+    foreach ($r in $tsk)     { Add-Corr $r.Key 'tasks' $r.Key; Add-CorrFromText $r.Detail 'tasks' $r.Key }
+    foreach ($r in $aut)     { Add-CorrFromText $r.Detail 'autoruns' $r.Key }
+    foreach ($r in $usr)     { Add-Corr $r.Key 'accounts' $r.Key }
+    foreach ($r in $grp)     { Add-CorrFromText $r.Detail 'groups' $r.Key }
+    foreach ($r in $drv)     { Add-Corr $r.Key 'drivers' $r.Key; Add-CorrFromText $r.Detail 'drivers' $r.Key }
+    foreach ($r in $lsn)     { Add-CorrFromText $r.Detail 'listeners' $r.Key }
+}
+foreach ($h in $heur)        { Add-Corr $h.Item "heur:$($h.Category)" $h.Item
+                               Add-CorrFromText $h.Item "heur:$($h.Category)" $h.Category
+                               Add-CorrFromText $h.Why  "heur:$($h.Category)" $h.Category }
+
+$correlated = @(
+    $corr.GetEnumerator() | ForEach-Object {
+        $sources = @($_.Value | ForEach-Object { ($_ -split ' :: ')[0] } | Sort-Object -Unique)
+        if ($sources.Count -ge 2) {
+            [pscustomobject]@{
+                Entity      = $_.Key
+                SourceCount = $sources.Count
+                Sources     = ($sources -join ', ')
+                Evidence    = ($_.Value -join ' | ')
+            }
+        }
+    }
+) | Sort-Object @{e={$_.SourceCount};Descending=$true}, Entity
+
+$correlated | Export-Csv (Join-Path $OutDir 'correlated.csv') -NoTypeInformation -Encoding UTF8
+
+Write-Report 'correlated' 'CORRELATED FINDINGS (2+ independent sources) - READ FIRST' `
+    @($correlated) `
+    'cross-referenced - noise almost never appears twice' `
+    { param($x) "[$($x.SourceCount) sources] $($x.Entity)`n  Seen in : $($x.Sources)`n  Evidence: $($x.Evidence)" } `
+    -Limit 300
+
+Say ("  {0,-40} {1,5} entities" -f 'correlated', $correlated.Count) $(if($correlated.Count){'Yellow'}else{'DarkGray'})
 
 # ===========================================================================
 # MASTER INDEX  (REPORT.txt)
@@ -1139,9 +1466,11 @@ if (-not $HeuristicsOnly) {
     Log-Report "  Signature filter skipped  : $sigCleared validly-signed files (not in diff)"
     Log-Report "  Added executables : $($addedExeUnsigned.Count) unsigned/unknown  |  $($addedExeSigned.Count) signed"
     Log-Report "  Suspicious data files in system paths : $($addedNonExeSuspect.Count)  (see files-added-suspicious-data.txt)"
+    Log-Report "  PROHIBITED content candidates : $($prohibited.Count)  (see files-prohibited.txt)"
     Log-Report "  Services: $(@($svc|Where-Object Change -eq 'ADDED').Count) new | $(@($drv|Where-Object Change -eq 'ADDED').Count) new drivers | $(@($tsk|Where-Object Change -eq 'ADDED').Count) new tasks"
     Log-Report "  Autoruns: $(@($aut|Where-Object Change -ne 'REMOVED').Count) changes | Listeners: $(@($lsn|Where-Object Change -eq 'ADDED').Count) new | Groups: $(@($grp|Where-Object Change -eq 'ADDED').Count) new members"
 }
+Log-Report "  Correlated entities (2+ sources) : $($correlated.Count)  (see correlated.txt)"
 Log-Report ""
 Say "Master index : $(Join-Path $OutDir 'REPORT.txt')"  'Green'
 Say "Per-category : $reportsDir\*.txt"                   'Green'
