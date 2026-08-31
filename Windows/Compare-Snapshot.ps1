@@ -1026,7 +1026,7 @@ if ($allFindings.Count -gt 0) {
     # Show top 10 on console
     $consoleCount = [Math]::Min(10, $sorted.Count)
     Write-Host ""
-    Write-Host "Found $($sorted.Count) HIGH+ risk findings. Top $consoleCount:" -ForegroundColor Yellow
+    Write-Host "Found $($sorted.Count) HIGH+ risk findings. Top ${consoleCount}:" -ForegroundColor Yellow
     Write-Host ""
 
     for ($i = 0; $i -lt $consoleCount; $i++) {
