@@ -1,8 +1,3 @@
-rary
-/
-firewall_repair_hardened.sh
-
-
 #!/usr/bin/env bash
 
 # ============================================================
