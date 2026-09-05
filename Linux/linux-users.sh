@@ -1130,9 +1130,8 @@ echo "========================================"
 echo "Checking for unauthorized human users"
 echo "========================================"
 
-# Snapshot human-user records before making deletions. Reading /etc/passwd
-# directly while userdel is rewriting it can otherwise cause later entries
-# to be skipped.
+# Snapshot human-user records before making deletions. This prevents entries
+# from being skipped while /etc/passwd is being changed.
 mapfile -t HUMAN_USER_RECORDS < <(
     awk -F: -v min="$UID_MIN_VALUE" -v max="$UID_MAX_VALUE" '
         function interactive(shell) {
@@ -1153,7 +1152,7 @@ mapfile -t HUMAN_USER_RECORDS < <(
 for record in "${HUMAN_USER_RECORDS[@]}"; do
     IFS=: read -r name _ uid gid gecos home shell <<<"$record"
 
-    # The account may already have been removed by an earlier cleanup step.
+    # It may have been removed by an earlier cleanup step.
     local_user_exists "$name" || continue
 
     if [[ -n "${ALL_AUTHORIZED_SET[$name]+x}" ]]; then
@@ -1162,47 +1161,48 @@ for record in "${HUMAN_USER_RECORDS[@]}"; do
     fi
 
     echo
-    echo "Unauthorized local user found: $name"
-    echo "  UID:   $uid"
-    echo "  GID:   $gid"
-    echo "  Home:  $home"
-    echo "  Shell: $shell"
-    echo "1) Lock account"
-    echo "2) Delete account, home directory, memberships, and unused private group"
-    echo "3) Skip"
+    echo "------------------------------------------------------------"
+    echo "UNAUTHORIZED LOCAL USER FOUND"
+    echo "------------------------------------------------------------"
+    echo "Username: $name"
+    echo "UID:      $uid"
+    echo "GID:      $gid"
+    echo "Home:     $home"
+    echo "Shell:    $shell"
 
-    choice=""
-    read -r -p "Enter 1, 2, or 3: " choice || choice="3"
+    # Show memberships to help the operator decide.
+    echo "Groups:   $(id -nG "$name" 2>/dev/null || echo unknown)"
 
-    case "$choice" in
-        1)
-            usermod -L -s /usr/sbin/nologin -- "$name"
-            echo "Locked $name"
-            ;;
-        2)
-            if ! ask_yes_no "CONFIRM complete deletion of '$name'?"; then
-                echo "Deletion cancelled for $name"
-                continue
-            fi
+    # Never delete an unauthorized account automatically.
+    if ! ask_yes_no "Delete unauthorized user '$name' completely?"; then
+        echo "SKIPPED: $name was NOT deleted or modified."
+        continue
+    fi
 
-            if is_logged_in "$name"; then
-                echo "WARNING: $name is currently logged in."
-                if ask_yes_no "Terminate '$name' sessions and continue deletion?"; then
-                    loginctl terminate-user "$name" >/dev/null 2>&1 || true
-                    pkill -KILL -u "$name" >/dev/null 2>&1 || true
-                    remove_user_completely "$name"
-                else
-                    echo "Deletion cancelled; locking $name instead."
-                    usermod -L -s /usr/sbin/nologin -- "$name"
-                fi
-            else
-                remove_user_completely "$name"
-            fi
-            ;;
-        *)
-            echo "Skipped $name"
-            ;;
-    esac
+    echo
+    echo "You selected DELETE for: $name"
+    echo "This will remove the account, password/login record, safe home directory,"
+    echo "mail spool, scheduled jobs, group memberships, and user-specific login data."
+
+    # Require a second confirmation before destructive deletion.
+    if ! ask_yes_no "Confirm permanent deletion of '$name'?"; then
+        echo "CANCELLED: $name was NOT deleted or modified."
+        continue
+    fi
+
+    if is_logged_in "$name"; then
+        echo "WARNING: $name is currently logged in."
+
+        if ask_yes_no "Terminate '$name' sessions and continue deletion?"; then
+            loginctl terminate-user "$name" >/dev/null 2>&1 || true
+            pkill -KILL -u "$name" >/dev/null 2>&1 || true
+        else
+            echo "CANCELLED: $name is logged in and was NOT deleted."
+            continue
+        fi
+    fi
+
+    remove_user_completely "$name"
 done
 
 # ------------------------------------------------------------
