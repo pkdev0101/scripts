@@ -33,10 +33,11 @@ PASSWORD_WARN_DAYS="${PASSWORD_WARN_DAYS:-14}"
 
 ADMIN_GROUPS=("sudo" "admin" "wheel")
 
-# Automatically remove every local account other than root that has UID 0.
-# Account records are removed, but files owned by UID 0 are NOT recursively
-# deleted because they are indistinguishable from legitimate root-owned files.
-DELETE_ROOT_IMPOSTERS="${DELETE_ROOT_IMPOSTERS:-yes}"
+# UID-0 accounts other than root are NEVER deleted silently.
+# The script will show the account and ask whether to delete it.
+# Files owned by UID 0 elsewhere on the filesystem are not recursively removed
+# because they are indistinguishable from legitimate root-owned files.
+DELETE_ROOT_IMPOSTERS="${DELETE_ROOT_IMPOSTERS:-prompt}"
 
 # Canonical home configuration for authorized human accounts.
 HOME_ROOT="${HOME_ROOT:-/home}"
@@ -183,19 +184,27 @@ remove_root_imposter() {
     usermod -s /usr/sbin/nologin -- "$user" >/dev/null 2>&1 || true
     chage -E 0 -- "$user" >/dev/null 2>&1 || true
 
-    if [[ "$DELETE_ROOT_IMPOSTERS" =~ ^([Yy][Ee][Ss]|[Yy]|1|true)$ ]]; then
-        # Do NOT use userdel -r for UID-0 imposters because a malicious account
-        # can point its home at /root or another sensitive path. Delete the
-        # account record first, then remove only a clearly safe dedicated
-        # /home/<username> path.
-        if userdel -- "$user"; then
-            echo "Deleted UID-0 imposter account record: $user"
-        elif deluser -- "$user"; then
-            echo "Deleted UID-0 imposter account record with deluser: $user"
-        else
-            echo "WARNING: Failed to delete UID-0 imposter account: $user"
-            return 1
-        fi
+    if ! ask_yes_no "Delete UID-0 account '$user' and its safe user-specific data?"; then
+        echo "Skipped deleting UID-0 account: $user"
+        return 0
+    fi
+
+    # Do NOT use userdel -r for UID-0 imposters because a malicious account
+    # can point its home at /root or another sensitive path. Delete the
+    # account record first, then remove only a clearly safe dedicated
+    # /home/<username> path.
+    crontab -r -u "$user" >/dev/null 2>&1 || true
+    rm -f -- "/var/spool/cron/crontabs/$user" "/var/mail/$user" "/var/spool/mail/$user" 2>/dev/null || true
+    rm -f -- "/var/lib/AccountsService/users/$user" 2>/dev/null || true
+
+    if userdel -- "$user"; then
+        echo "Deleted UID-0 imposter account record: $user"
+    elif command -v deluser >/dev/null 2>&1 && deluser -- "$user"; then
+        echo "Deleted UID-0 imposter account record with deluser: $user"
+    else
+        echo "WARNING: Failed to delete UID-0 imposter account: $user"
+        return 1
+    fi
 
         # Verify the passwd/shadow entries are gone.
         if awk -F: -v u="$user" '$1 == u {found=1} END {exit !found}' /etc/passwd; then
@@ -240,11 +249,8 @@ remove_root_imposter() {
             fi
         fi
 
-        pwck -r >/dev/null || echo "WARNING: pwck found an issue after deleting $user."
-        grpck -r >/dev/null || echo "WARNING: grpck found an issue after deleting $user."
-    else
-        echo "DELETE_ROOT_IMPOSTERS is disabled; $user was locked but not deleted."
-    fi
+    pwck -r >/dev/null || echo "WARNING: pwck found an issue after deleting $user."
+    grpck -r >/dev/null || echo "WARNING: grpck found an issue after deleting $user."
 }
 
 fix_authorized_home() {
@@ -840,9 +846,49 @@ audit_shadow_hashes() {
 # Complete unauthorized-user deletion
 # ------------------------------------------------------------
 
+remove_user_login_artifacts() {
+    local user="$1"
+    local uid="$2"
+    local home="$3"
+
+    echo "Removing user-specific login/session artifacts for: $user"
+
+    # Scheduled jobs owned by the account.
+    crontab -r -u "$user" >/dev/null 2>&1 || true
+    rm -f -- "/var/spool/cron/crontabs/$user" 2>/dev/null || true
+
+    if command -v atq >/dev/null 2>&1 && command -v atrm >/dev/null 2>&1; then
+        while read -r job owner _; do
+            [[ "$owner" == "$user" ]] || continue
+            atrm "$job" >/dev/null 2>&1 || true
+        done < <(atq 2>/dev/null || true)
+    fi
+
+    # Per-user mail and desktop/login-manager account metadata.
+    rm -f -- "/var/mail/$user" "/var/spool/mail/$user" 2>/dev/null || true
+    rm -f -- "/var/lib/AccountsService/users/$user" 2>/dev/null || true
+
+    # Per-user runtime/session directory (safe only when UID is numeric).
+    if [[ "$uid" =~ ^[0-9]+$ ]] && (( uid > 0 )); then
+        rm -rf --one-file-system -- "/run/user/$uid" 2>/dev/null || true
+    fi
+
+    # Remove SSH/authentication material inside the configured home only when
+    # that home is a safe path below /home. userdel -r will remove the whole
+    # home later, but this makes the intent explicit if userdel cannot finish.
+    if [[ -n "$home" && "$home" == /home/* && "$home" != "/home" && "$home" != "/" ]]; then
+        rm -rf --one-file-system -- "$home/.ssh" "$home/.gnupg" 2>/dev/null || true
+        rm -f -- "$home/.Xauthority" "$home/.ICEauthority" "$home/.sudo_as_admin_successful" 2>/dev/null || true
+    fi
+
+    # Reset per-account failure counters when supported. This does NOT erase
+    # shared security/audit logs such as auth.log, journal, wtmp, or btmp.
+    faillog -r -u "$user" >/dev/null 2>&1 || true
+}
+
 remove_user_completely() {
     local user="$1"
-    local home primary_group gid
+    local home primary_group gid uid
     local -a supplementary_groups=()
     local -a lingering_groups=()
 
@@ -869,6 +915,7 @@ remove_user_completely() {
     fi
 
     home="$(get_user_home "$user")"
+    uid="$(id -u "$user" 2>/dev/null || true)"
     primary_group="$(id -gn "$user" 2>/dev/null || true)"
 
     echo
@@ -903,6 +950,9 @@ remove_user_completely() {
         echo "===== CRONTAB ====="
         crontab -l -u "$user" 2>/dev/null || true
     } > "$BACKUP_DIR/deleted-user-${user}.txt"
+
+    # Remove user-specific login/session artifacts before deleting the account.
+    remove_user_login_artifacts "$user" "$uid" "$home"
 
     # Collect supplementary memberships before deleting the account.
     mapfile -t supplementary_groups < <(
@@ -1048,6 +1098,22 @@ remove_user_completely() {
         echo "PASS: no unused same-name group remains for $user"
     fi
 
+    # Verify there is no same-name group line unless intentionally retained.
+    if grep -qE "^${user}:" /etc/group; then
+        echo "INFO: /etc/group still contains a '$user' group entry because it is still in use or could not be removed."
+    else
+        echo "PASS: no same-name '$user' line remains in /etc/group"
+    fi
+
+    # Verify common per-user login artifacts are gone.
+    for artifact in         "/var/spool/cron/crontabs/$user"         "/var/mail/$user"         "/var/spool/mail/$user"         "/var/lib/AccountsService/users/$user"; do
+        if [[ -e "$artifact" || -L "$artifact" ]]; then
+            echo "WARNING: user-specific artifact still exists: $artifact"
+        else
+            echo "PASS: removed user-specific artifact: $artifact"
+        fi
+    done
+
     # Validate local account databases after deletion.
     pwck -r >/dev/null || echo "WARNING: pwck found an issue after deleting $user."
     grpck -r >/dev/null || echo "WARNING: grpck found an issue after deleting $user."
@@ -1114,10 +1180,21 @@ for record in "${HUMAN_USER_RECORDS[@]}"; do
             echo "Locked $name"
             ;;
         2)
+            if ! ask_yes_no "CONFIRM complete deletion of '$name'?"; then
+                echo "Deletion cancelled for $name"
+                continue
+            fi
+
             if is_logged_in "$name"; then
                 echo "WARNING: $name is currently logged in."
-                echo "Locking it instead of deleting an active account."
-                usermod -L -s /usr/sbin/nologin -- "$name"
+                if ask_yes_no "Terminate '$name' sessions and continue deletion?"; then
+                    loginctl terminate-user "$name" >/dev/null 2>&1 || true
+                    pkill -KILL -u "$name" >/dev/null 2>&1 || true
+                    remove_user_completely "$name"
+                else
+                    echo "Deletion cancelled; locking $name instead."
+                    usermod -L -s /usr/sbin/nologin -- "$name"
+                fi
             else
                 remove_user_completely "$name"
             fi
@@ -1232,7 +1309,11 @@ for group in "${ADMIN_GROUPS[@]}"; do
             echo "WARNING: $member uses $group as its PRIMARY group."
 
             if is_human_user "$member" "$member_uid" "$member_home" "$member_shell"; then
-                ensure_private_primary_group "$member"
+                if ask_yes_no "Demote '$member' from privileged PRIMARY group '$group'?"; then
+                    ensure_private_primary_group "$member"
+                else
+                    echo "Skipped primary-group change for $member"
+                fi
             else
                 echo "         System/service account detected; leaving primary group unchanged."
             fi
@@ -1255,8 +1336,13 @@ if group_exists "sudo"; then
             if id -nG "$admin" | tr ' ' '\n' | grep -Fxq sudo; then
                 echo "$admin is already in sudo"
             else
-                usermod -aG sudo -- "$admin"
-                echo "Added $admin to sudo"
+                echo "Authorized administrator is not currently in sudo: $admin"
+                if ask_yes_no "Promote '$admin' by adding it to sudo?"; then
+                    usermod -aG sudo -- "$admin"
+                    echo "Added $admin to sudo"
+                else
+                    echo "Skipped promoting $admin"
+                fi
             fi
         fi
     done
@@ -1291,7 +1377,11 @@ for user in "${NORMAL_USERS[@]}"; do
 
         if get_primary_group_members "$group" | grep -Fxq -- "$user"; then
             echo "WARNING: Normal user $user uses $group as its PRIMARY group."
-            ensure_private_primary_group "$user"
+            if ask_yes_no "Demote '$user' from privileged PRIMARY group '$group'?"; then
+                ensure_private_primary_group "$user"
+            else
+                echo "Skipped primary-group change for $user"
+            fi
         fi
     done
 done
