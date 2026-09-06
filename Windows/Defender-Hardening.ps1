@@ -192,6 +192,7 @@ Set-NetFirewallProfile -Profile Domain,Public,Private -LogFileName %systemroot%\
 Set-NetFirewallProfile -Profile Domain,Public,Private -LogMaxSizeKilobytes 4096
 Set-NetFirewallProfile -Profile Domain,Public,Private -LogIgnored True
 Set-NetFirewallProfile -Profile Domain,Public,Private -LogDroppedPackets Enabled
+Set-MpPreference -AttackSurfaceReductionRules_Ids D3E037E1-3EB8-44C8-A917-57927947596D -AttackSurfaceReductionRules_Actions Enabled
 
 #Firewall Rules stolen from claytons cmd script
 New-NetFirewallRule -DisplayName "Block appvlp.exe netconns" -Program "C:\Program Files (x86)\Microsoft Office\root\client\AppVLP.exe" -Protocol TCP -Direction Outbound -Action Block -Profile Any
