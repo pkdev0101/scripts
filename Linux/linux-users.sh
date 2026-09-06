@@ -525,15 +525,42 @@ set_login_defs_yescrypt() {
 
     [[ -f "$file" ]] || return 0
 
-    if grep -qE '^[[:space:]]*ENCRYPT_METHOD[[:space:]]+' "$file"; then
-        sed -i -E 's/^[[:space:]]*ENCRYPT_METHOD[[:space:]]+.*/ENCRYPT_METHOD YESCRYPT/' "$file"
+    set_login_defs_value() {
+        local key="$1"
+        local value="$2"
+
+        if grep -qE "^[[:space:]]*${key}([[:space:]]+|$)" "$file"; then
+            sed -i -E "s|^[[:space:]]*${key}([[:space:]]+.*)?$|${key} ${value}|" "$file"
+        else
+            printf '\n%s %s\n' "$key" "$value" >> "$file"
+        fi
+    }
+
+    # New/reset passwords use yescrypt.
+    set_login_defs_value "ENCRYPT_METHOD" "YESCRYPT"
+
+    # Default password-aging policy for newly created accounts.
+    set_login_defs_value "PASS_MIN_DAYS" "$PASSWORD_MIN_DAYS"
+    set_login_defs_value "PASS_MAX_DAYS" "$PASSWORD_MAX_DAYS"
+    set_login_defs_value "PASS_WARN_AGE" "$PASSWORD_WARN_DAYS"
+
+    # Prevent ordinary users from changing their own GECOS information with
+    # chfn. An empty CHFN_RESTRICT value means no GECOS fields are user-editable.
+    if grep -qE '^[[:space:]]*CHFN_RESTRICT([[:space:]]+|$)' "$file"; then
+        sed -i -E 's|^[[:space:]]*CHFN_RESTRICT([[:space:]]+.*)?$|CHFN_RESTRICT|' "$file"
     else
-        printf '\nENCRYPT_METHOD YESCRYPT\n' >> "$file"
+        printf '\nCHFN_RESTRICT\n' >> "$file"
     fi
 
     chown root:root "$file"
     chmod 644 "$file"
-    echo "Set ENCRYPT_METHOD YESCRYPT in /etc/login.defs"
+
+    echo "Configured /etc/login.defs:"
+    echo "  ENCRYPT_METHOD YESCRYPT"
+    echo "  PASS_MIN_DAYS $PASSWORD_MIN_DAYS"
+    echo "  PASS_MAX_DAYS $PASSWORD_MAX_DAYS"
+    echo "  PASS_WARN_AGE $PASSWORD_WARN_DAYS"
+    echo "  CHFN_RESTRICT <empty> (nonprivileged users cannot change GECOS via chfn)"
 }
 
 # ------------------------------------------------------------
@@ -1199,6 +1226,119 @@ remove_user_completely() {
 
     echo "Complete deletion finished for: $user"
 }
+
+# ------------------------------------------------------------
+# Detect unauthorized human-like accounts hidden in the system UID range
+# ------------------------------------------------------------
+
+echo
+echo "========================================"
+echo "Checking for human-like low-UID accounts"
+echo "========================================"
+
+# A low UID by itself is NOT evidence that an account is unauthorized.
+# Ubuntu/Mint legitimately use many low-UID service accounts.
+#
+# Flag a low-UID account only when it behaves like a regular human account:
+#   - interactive shell, OR
+#   - home directory under /home, OR
+#   - membership in sudo/admin/wheel.
+#
+# Authorized names from Users.txt/Admins.txt are never automatically removed.
+
+mapfile -t LOW_UID_RECORDS < <(
+    awk -F: -v min="$UID_MIN_VALUE" '
+        $1 != "root" &&
+        $1 != "nobody" &&
+        $3 > 0 &&
+        $3 < min {
+            print $0
+        }
+    ' /etc/passwd
+)
+
+for record in "${LOW_UID_RECORDS[@]}"; do
+    IFS=: read -r name _ uid gid gecos home shell <<<"$record"
+
+    local_user_exists "$name" || continue
+
+    suspicious=0
+    declare -a suspicious_reasons=()
+
+    if [[ "$home" == /home/* ]]; then
+        suspicious=1
+        suspicious_reasons+=("home directory is under /home")
+    fi
+
+    if is_interactive_shell "$shell"; then
+        suspicious=1
+        suspicious_reasons+=("interactive login shell: $shell")
+    fi
+
+    for group in "${ADMIN_GROUPS[@]}"; do
+        if group_exists "$group" &&
+           id -nG "$name" 2>/dev/null | tr ' ' '\n' | grep -Fxq "$group"; then
+            suspicious=1
+            suspicious_reasons+=("member of administrative group: $group")
+        fi
+    done
+
+    # Leave ordinary service accounts alone.
+    (( suspicious )) || continue
+
+    echo
+    echo "------------------------------------------------------------"
+    echo "HUMAN-LIKE ACCOUNT USING SYSTEM UID"
+    echo "------------------------------------------------------------"
+    echo "Username: $name"
+    echo "UID:      $uid"
+    echo "GID:      $gid"
+    echo "Home:     $home"
+    echo "Shell:    $shell"
+    echo "Groups:   $(id -nG "$name" 2>/dev/null || echo unknown)"
+    printf 'Reason:   %s\n' "${suspicious_reasons[@]}"
+
+    if [[ -n "${ALL_AUTHORIZED_SET[$name]+x}" ]]; then
+        echo "AUTHORIZED: $name is listed in Users.txt/Admins.txt."
+        echo "WARNING: authorized human account '$name' has unusual low UID $uid."
+        echo "It will NOT be deleted automatically."
+        continue
+    fi
+
+    echo "UNAUTHORIZED: '$name' is not in Users.txt/Admins.txt."
+    echo "It looks like a regular user account hidden in the system UID range."
+
+    if ! ask_yes_no "Delete unauthorized low-UID user '$name' completely?"; then
+        echo "SKIPPED: $name was NOT deleted or modified."
+        continue
+    fi
+
+    if ! ask_yes_no "Confirm permanent deletion of '$name'?"; then
+        echo "CANCELLED: $name was NOT deleted or modified."
+        continue
+    fi
+
+    if is_logged_in "$name"; then
+        echo "WARNING: $name is currently logged in."
+        if ask_yes_no "Terminate '$name' sessions and continue deletion?"; then
+            loginctl terminate-user "$name" >/dev/null 2>&1 || true
+            pkill -KILL -u "$name" >/dev/null 2>&1 || true
+        else
+            echo "CANCELLED: $name is logged in and was NOT deleted."
+            continue
+        fi
+    fi
+
+    remove_user_completely "$name"
+
+    if local_user_exists "$name"; then
+        echo "ERROR: unauthorized low-UID account '$name' still exists."
+    else
+        echo "PASS: unauthorized low-UID account '$name' completely removed."
+    fi
+
+    unset suspicious_reasons
+done
 
 # ------------------------------------------------------------
 # Check unauthorized local human users
