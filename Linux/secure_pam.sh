@@ -191,6 +191,7 @@ set_kv() {
 set_kv "$PWQUALITY" "retry" "3"
 set_kv "$PWQUALITY" "minlen" "14"
 set_kv "$PWQUALITY" "difok" "4"
+set_kv "$PWQUALITY" "minclass" "4"
 set_kv "$PWQUALITY" "dcredit" "-1"
 set_kv "$PWQUALITY" "ucredit" "-1"
 set_kv "$PWQUALITY" "lcredit" "-1"
@@ -203,6 +204,17 @@ set_kv "$PWQUALITY" "gecoscheck" "1"
 set_kv "$PWQUALITY" "dictcheck" "1"
 set_kv "$PWQUALITY" "enforcing" "1"
 set_kv "$PWQUALITY" "enforce_for_root" "1"
+
+# Keep libpwquality's palindrome check enabled.
+# The scoring guidance for this image states that an active "palindrome=1"
+# override disables palindrome checking, so remove that override wherever it
+# appears rather than adding it.
+sed -i -E '/^[[:space:]]*palindrome[[:space:]]*=[[:space:]]*1([[:space:]]*(#.*)?)?$/d' "$PWQUALITY"
+if [[ -d /etc/security/pwquality.conf.d ]]; then
+    while IFS= read -r -d '' f; do
+        sed -i -E '/^[[:space:]]*palindrome[[:space:]]*=[[:space:]]*1([[:space:]]*(#.*)?)?$/d' "$f"
+    done < <(find /etc/security/pwquality.conf.d -maxdepth 1 -type f -name '*.conf' -print0)
+fi
 
 chown root:root "$PWQUALITY"
 chmod 644 "$PWQUALITY"
@@ -256,11 +268,12 @@ set_kv "$FAILLOCK" "deny" "5"
 set_kv "$FAILLOCK" "unlock_time" "1800"
 set_kv "$FAILLOCK" "fail_interval" "900"
 set_kv "$FAILLOCK" "silent" "1"
+set_kv "$FAILLOCK" "even_deny_root" "1"
 
 chown root:root "$FAILLOCK"
 chmod 644 "$FAILLOCK"
 
-echo "[+] pam_faillock policy: deny=5, fail_interval=900, unlock_time=1800."
+echo "[+] pam_faillock policy: deny=5, fail_interval=900, unlock_time=1800, even_deny_root."
 
 # ----------------------------------------------------------------------
 # EDIT common-password IN PLACE
@@ -290,7 +303,7 @@ for line in lines:
 lines = cleaned
 
 pwquality_line = (
-    "password requisite pam_pwquality.so retry=3 minlen=14 difok=4 "
+    "password requisite pam_pwquality.so retry=3 minlen=14 difok=4 minclass=4 "
     "dcredit=-1 ucredit=-1 lcredit=-1 ocredit=-1 maxrepeat=2 "
     "maxsequence=3 maxclassrepeat=4 reject_username gecoscheck=1 enforce_for_root\n"
 )
@@ -443,10 +456,10 @@ if insert_at is None:
 stack = [
     "# PAM hardening managed auth stack\n",
     "auth required pam_faildelay.so delay=4000000\n",
-    "auth required pam_faillock.so preauth silent deny=5 unlock_time=1800\n",
-    "auth [success=1 default=bad] pam_unix.so\n",
-    "auth [default=die] pam_faillock.so authfail deny=5 unlock_time=1800\n",
-    "auth sufficient pam_faillock.so authsucc\n",
+    "auth required pam_faillock.so preauth silent deny=5 unlock_time=1800 even_deny_root\n",
+    "auth [success=3 default=ignore] pam_unix.so\n",
+    "auth [default=die] pam_faillock.so authfail deny=5 unlock_time=1800 even_deny_root\n",
+    "auth sufficient pam_faillock.so authsucc deny=5 unlock_time=1800 even_deny_root\n",
     "auth requisite pam_deny.so\n",
     "auth required pam_permit.so\n",
 ]
@@ -542,6 +555,7 @@ for token in \
     'retry=3' \
     'minlen=14' \
     'difok=4' \
+    'minclass=4' \
     'dcredit=-1' \
     'ucredit=-1' \
     'lcredit=-1' \
@@ -563,6 +577,7 @@ done
 for spec in \
     'minlen[[:space:]]*=[[:space:]]*14' \
     'difok[[:space:]]*=[[:space:]]*4' \
+    'minclass[[:space:]]*=[[:space:]]*4' \
     'dcredit[[:space:]]*=[[:space:]]*-1' \
     'ucredit[[:space:]]*=[[:space:]]*-1' \
     'lcredit[[:space:]]*=[[:space:]]*-1' \
@@ -580,6 +595,21 @@ do
     fi
 done
 
+# Verify palindrome checking has not been disabled by an active palindrome=1
+# override in pwquality.conf or pwquality.conf.d.
+if grep -qE '^[[:space:]]*palindrome[[:space:]]*=[[:space:]]*1([[:space:]]*(#.*)?)?$' "$PWQUALITY"; then
+    echo "[!] palindrome=1 is active in $PWQUALITY and would disable the required palindrome check."
+    restore_backup
+fi
+
+if [[ -d /etc/security/pwquality.conf.d ]] &&
+   grep -RqsE '^[[:space:]]*palindrome[[:space:]]*=[[:space:]]*1([[:space:]]*(#.*)?)?$' /etc/security/pwquality.conf.d; then
+    echo "[!] palindrome=1 is active in /etc/security/pwquality.conf.d and would disable the required palindrome check."
+    restore_backup
+fi
+
+echo "[+] Palindrome checking remains enabled (no active palindrome=1 override)."
+
 # Verify password history is implemented using pam_pwhistory.
 if ! grep -qE '^[[:space:]]*password[[:space:]]+required[[:space:]]+pam_pwhistory\.so.*remember=5.*use_authtok' "$COMMON_PASSWORD"; then
     echo "[!] Required pam_pwhistory remember=5 use_authtok rule is missing."
@@ -587,18 +617,29 @@ if ! grep -qE '^[[:space:]]*password[[:space:]]+required[[:space:]]+pam_pwhistor
 fi
 
 # Verify screenshot-style faillock rules.
-if ! grep -qE '^[[:space:]]*auth[[:space:]]+required[[:space:]]+pam_faillock\.so[[:space:]]+preauth.*deny=5.*unlock_time=1800' "$COMMON_AUTH"; then
-    echo "[!] pam_faillock preauth deny=5 unlock_time=1800 rule is missing."
+if ! grep -qE '^[[:space:]]*auth[[:space:]]+required[[:space:]]+pam_faillock\.so[[:space:]]+preauth.*deny=5.*unlock_time=1800.*even_deny_root' "$COMMON_AUTH"; then
+    echo "[!] pam_faillock preauth deny=5 unlock_time=1800 even_deny_root rule is missing."
     restore_backup
 fi
 
-if ! grep -qE '^[[:space:]]*auth[[:space:]]+\[default=die\][[:space:]]+pam_faillock\.so[[:space:]]+authfail.*deny=5.*unlock_time=1800' "$COMMON_AUTH"; then
-    echo "[!] pam_faillock authfail deny=5 unlock_time=1800 rule is missing."
+if ! grep -qE '^[[:space:]]*auth[[:space:]]+\[default=die\][[:space:]]+pam_faillock\.so[[:space:]]+authfail.*deny=5.*unlock_time=1800.*even_deny_root' "$COMMON_AUTH"; then
+    echo "[!] pam_faillock authfail deny=5 unlock_time=1800 even_deny_root rule is missing."
     restore_backup
 fi
 
-if ! grep -qE '^[[:space:]]*auth[[:space:]]+sufficient[[:space:]]+pam_faillock\.so[[:space:]]+authsucc' "$COMMON_AUTH"; then
-    echo "[!] pam_faillock authsucc rule is missing."
+if ! grep -qE '^[[:space:]]*auth[[:space:]]+sufficient[[:space:]]+pam_faillock\.so[[:space:]]+authsucc.*deny=5.*unlock_time=1800.*even_deny_root' "$COMMON_AUTH"; then
+    echo "[!] pam_faillock authsucc deny=5 unlock_time=1800 even_deny_root rule is missing."
+    restore_backup
+fi
+
+
+if ! grep -qE '^[[:space:]]*auth[[:space:]]+\[success=3[[:space:]]+default=ignore\][[:space:]]+pam_unix\.so([[:space:]]|$)' "$COMMON_AUTH"; then
+    echo "[!] Required pam_unix [success=3 default=ignore] control is missing."
+    restore_backup
+fi
+
+if ! grep -qE '^[[:space:]]*even_deny_root[[:space:]]*=[[:space:]]*1([[:space:]]*(#.*)?)?$' "$FAILLOCK"; then
+    echo "[!] even_deny_root is not enabled in $FAILLOCK."
     restore_backup
 fi
 
@@ -646,7 +687,7 @@ grep -nE '^[[:space:]]*account[[:space:]]+' "$COMMON_ACCOUNT" || true
 
 echo
 echo "---- pwquality.conf --------------------------------------"
-grep -nE '^[[:space:]]*(retry|minlen|difok|dcredit|ucredit|lcredit|ocredit|maxrepeat|maxsequence|maxclassrepeat|usercheck|gecoscheck|dictcheck|enforcing|enforce_for_root)[[:space:]]*=' \
+grep -nE '^[[:space:]]*(retry|minlen|difok|minclass|dcredit|ucredit|lcredit|ocredit|maxrepeat|maxsequence|maxclassrepeat|usercheck|gecoscheck|dictcheck|enforcing|enforce_for_root)[[:space:]]*=' \
     "$PWQUALITY" || true
 
 echo
@@ -655,10 +696,25 @@ grep -nE '^[[:space:]]*\*[[:space:]]+hard[[:space:]]+(core|maxlogins)[[:space:]]
 
 echo
 echo "---- faillock.conf ---------------------------------------"
-grep -nE '^[[:space:]]*(deny|unlock_time|fail_interval|silent)[[:space:]]*=' \
+grep -nE '^[[:space:]]*(deny|unlock_time|fail_interval|silent|even_deny_root)[[:space:]]*=' \
     "$FAILLOCK" || true
 
 echo
+echo "---- Requested PAM scoring checks -------------------------"
+echo "Root lockout:"
+grep -nE '^[[:space:]]*auth[[:space:]].*pam_faillock\.so.*even_deny_root' "$COMMON_AUTH" || true
+
+echo "Palindrome checking:"
+echo "  enabled by absence of active palindrome=1 overrides"
+grep -RniE '^[[:space:]]*palindrome[[:space:]]*=' "$PWQUALITY" /etc/security/pwquality.conf.d 2>/dev/null || true
+
+echo "Password history:"
+grep -nE '^[[:space:]]*password[[:space:]]+required[[:space:]]+pam_pwhistory\.so.*remember=5' "$COMMON_PASSWORD" || true
+
+echo "Minimum password classes:"
+grep -nE '^[[:space:]]*minclass[[:space:]]*=[[:space:]]*4' "$PWQUALITY" || true
+grep -nE '^[[:space:]]*password[[:space:]]+requisite[[:space:]]+pam_pwquality\.so.*minclass=4' "$COMMON_PASSWORD" || true
+
 echo "---- Password security requirement verification ----------"
 
 echo "Password complexity:"
