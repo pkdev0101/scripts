@@ -33,11 +33,10 @@ PASSWORD_WARN_DAYS="${PASSWORD_WARN_DAYS:-14}"
 
 ADMIN_GROUPS=("sudo" "admin" "wheel")
 
-# UID-0 accounts other than root are NEVER deleted silently.
-# The script will show the account and ask whether to delete it.
+# UID-0 accounts other than root are treated as root imposters and removed.
 # Files owned by UID 0 elsewhere on the filesystem are not recursively removed
 # because they are indistinguishable from legitimate root-owned files.
-DELETE_ROOT_IMPOSTERS="${DELETE_ROOT_IMPOSTERS:-prompt}"
+DELETE_ROOT_IMPOSTERS="${DELETE_ROOT_IMPOSTERS:-yes}"
 
 # Canonical home configuration for authorized human accounts.
 HOME_ROOT="${HOME_ROOT:-/home}"
@@ -53,6 +52,13 @@ PASSWORD_HASH_METHOD="${PASSWORD_HASH_METHOD:-YESCRYPT}"
 # If MAIN_USER has a non-yescrypt password and this is unset, the script will
 # offer an interactive password reset instead of silently changing it.
 MAIN_USER_PASSWORD="${MAIN_USER_PASSWORD:-}"
+
+# Root is assigned a password, stored with yescrypt, then its login shell is
+# changed to /usr/sbin/nologin and the account is locked. Prefer supplying the
+# password at runtime rather than storing it in this script:
+#   sudo ROOT_PASSWORD='A_Strong_Root_Password!' ./linux-users-admins.sh
+# If ROOT_PASSWORD is unset, the script securely prompts for it.
+ROOT_PASSWORD="${ROOT_PASSWORD:-}"
 
 TIMESTAMP="$(date +%Y%m%d-%H%M%S)"
 BACKUP_DIR="/root/user-management-backup-$TIMESTAMP"
@@ -184,10 +190,7 @@ remove_root_imposter() {
     usermod -s /usr/sbin/nologin -- "$user" >/dev/null 2>&1 || true
     chage -E 0 -- "$user" >/dev/null 2>&1 || true
 
-    if ! ask_yes_no "Delete UID-0 account '$user' and its safe user-specific data?"; then
-        echo "Skipped deleting UID-0 account: $user"
-        return 0
-    fi
+    echo "Deleting UID-0 root imposter automatically: $user"
 
     # Do NOT use userdel -r for UID-0 imposters because a malicious account
     # can point its home at /root or another sensitive path. Delete the
@@ -762,6 +765,82 @@ set_password_yescrypt() {
     return 1
 }
 
+harden_root_account() {
+    local root_pw="${ROOT_PASSWORD:-}"
+    local pw1 pw2 field shell
+
+    echo
+    echo "========================================"
+    echo "Hardening root account"
+    echo "========================================"
+
+    # Set a real root password first so the stored hash is yescrypt.
+    if [[ -z "$root_pw" ]]; then
+        while true; do
+            read -r -s -p "Enter NEW root password: " pw1
+            echo
+            read -r -s -p "Confirm NEW root password: " pw2
+            echo
+
+            if [[ -z "$pw1" ]]; then
+                echo "Root password cannot be empty."
+            elif [[ "$pw1" != "$pw2" ]]; then
+                echo "Passwords did not match. Try again."
+            else
+                root_pw="$pw1"
+                break
+            fi
+        done
+    fi
+
+    set_password_yescrypt root "$root_pw"
+    unset root_pw pw1 pw2
+    ROOT_PASSWORD=""
+
+    # Disable interactive root logins through the account shell.
+    if [[ -x /usr/sbin/nologin ]]; then
+        usermod -s /usr/sbin/nologin root
+    elif [[ -x /sbin/nologin ]]; then
+        usermod -s /sbin/nologin root
+    else
+        die "nologin was not found; refusing to continue root hardening."
+    fi
+
+    # Lock the password after setting it. passwd -l prefixes the stored hash
+    # with '!' rather than replacing it, so the underlying yescrypt hash remains.
+    passwd -l root >/dev/null
+
+    field="$(shadow_hash_field root)"
+    shell="$(get_user_shell root)"
+
+    if is_yescrypt_hash "$field"; then
+        echo "PASS: root retains a yescrypt password hash while locked."
+    else
+        echo "ERROR: root does not have a yescrypt password hash."
+        return 1
+    fi
+
+    case "$shell" in
+        /usr/sbin/nologin|/sbin/nologin)
+            echo "PASS: root login shell is $shell"
+            ;;
+        *)
+            echo "ERROR: root login shell is $shell; expected nologin."
+            return 1
+            ;;
+    esac
+
+    case "$field" in
+        '!'*)
+            echo "PASS: root password account is locked."
+            ;;
+        *)
+            echo "ERROR: root password account is not locked."
+            return 1
+            ;;
+    esac
+}
+
 rehash_main_user_if_needed() {
     local field new1 new2
 
@@ -1250,16 +1329,10 @@ done
 rehash_main_user_if_needed
 
 # ------------------------------------------------------------
-# Lock direct root password login
+# Set root password with yescrypt, disable root shell, and lock root
 # ------------------------------------------------------------
 
-echo
-echo "========================================"
-echo "Locking direct root password login"
-echo "========================================"
-
-passwd -l root >/dev/null 2>&1 || true
-echo "Root password login is locked"
+harden_root_account
 
 # ------------------------------------------------------------
 # Clean administrative groups
@@ -1447,6 +1520,17 @@ grpck -r || echo "WARNING: grpck reported issues."
 echo
 echo "UID-0 accounts:"
 awk -F: '$3 == 0 {print $1 ":" $3 ":" $6 ":" $7}' /etc/passwd
+
+echo
+echo "Root account status:"
+passwd -S root 2>/dev/null || true
+echo "Root shell: $(get_user_shell root)"
+root_field="$(shadow_hash_field root)"
+if is_yescrypt_hash "$root_field"; then
+    echo "PASS: root stored password hash is yescrypt."
+else
+    echo "WARNING: root stored password hash is not yescrypt."
+fi
 
 echo
 echo "Final unauthorized-human-user check:"
