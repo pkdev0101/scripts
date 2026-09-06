@@ -55,6 +55,7 @@
   - [Audit Policies](#audit-policies)
   - [Mounting](#mounting)
   - [File Removal](#file-removal)
+  - [Docker / Containers](#docker--containers)
   - [Final Points](#final-points)
     - [Last Resort](#last-resort)
   - [Last Ditch](#last-ditch)
@@ -1626,6 +1627,282 @@ mount -a
     locate serial number credential credit card password passwd
     locate web http ftp ssh sshd apache 
     ```
+
+## Docker / Containers
+
+# ============================================================
+# 1. CHECK WHETHER DOCKER EXISTS / IS RUNNING
+# ============================================================
+
+command -v docker
+docker --version
+systemctl status docker --no-pager
+
+# List running containers
+sudo docker ps
+
+# List ALL containers, including stopped ones
+sudo docker ps -a
+
+# Cleaner overview
+sudo docker ps -a \
+  --format 'table {{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}'
+
+
+# ============================================================
+# 2. LIST IMAGES, NETWORKS, AND VOLUMES
+# ============================================================
+
+sudo docker images
+sudo docker network ls
+sudo docker volume ls
+
+# Look for Docker Compose files on the host
+sudo find / -type f \
+  \( -name 'docker-compose.yml' \
+     -o -name 'docker-compose.yaml' \
+     -o -name 'compose.yml' \
+     -o -name 'compose.yaml' \) \
+  2>/dev/null
+
+
+# ============================================================
+# 3. INSPECT EACH CONTAINER BEFORE ENTERING IT
+# ============================================================
+
+# Replace CONTAINER with its name or ID
+
+sudo docker inspect CONTAINER
+
+# Image used
+sudo docker inspect \
+  --format '{{.Config.Image}}' CONTAINER
+
+# Entrypoint / command
+sudo docker inspect \
+  --format 'Entrypoint={{json .Config.Entrypoint}} Cmd={{json .Config.Cmd}}' \
+  CONTAINER
+
+# Port mappings
+sudo docker port CONTAINER
+
+# Mounted host directories / volumes
+sudo docker inspect \
+  --format '{{range .Mounts}}{{println .Source " -> " .Destination}}{{end}}' \
+  CONTAINER
+
+# Restart policy
+sudo docker inspect \
+  --format '{{.HostConfig.RestartPolicy.Name}}' CONTAINER
+
+# Privileged?
+sudo docker inspect \
+  --format 'Privileged={{.HostConfig.Privileged}}' CONTAINER
+
+# Container user
+sudo docker inspect \
+  --format 'User={{.Config.User}}' CONTAINER
+
+# Environment variable NAMES.
+# Be careful printing full environment values because they may contain secrets.
+sudo docker inspect \
+  --format '{{range .Config.Env}}{{println .}}{{end}}' CONTAINER \
+  | sed 's/=.*$/=<redacted>/'
+
+
+# ============================================================
+# 4. CHECK LOGS
+# ============================================================
+
+sudo docker logs --tail 100 CONTAINER
+
+# Include timestamps
+sudo docker logs --timestamps --tail 100 CONTAINER
+
+
+# ============================================================
+# 5. ENTER A CONTAINER
+# ============================================================
+
+# Try bash first
+sudo docker exec -it CONTAINER /bin/bash
+
+# Many minimal containers do not contain bash.
+# Use sh instead:
+sudo docker exec -it CONTAINER /bin/sh
+
+# Exit the container shell:
+exit
+
+# IMPORTANT:
+# `exit` only exits your docker exec shell.
+# It does NOT normally stop the container.
+
+
+# ============================================================
+# 6. ONCE INSIDE: FIGURE OUT WHAT THE CONTAINER IS
+# ============================================================
+
+whoami
+id
+
+cat /etc/os-release 2>/dev/null
+
+hostname
+
+pwd
+ls -la /
+
+# Processes
+ps aux 2>/dev/null
+ps -ef 2>/dev/null
+
+# Listening sockets (availability depends on the image)
+ss -lntup 2>/dev/null
+netstat -lntup 2>/dev/null
+
+# Common application locations
+ls -la /app 2>/dev/null
+ls -la /opt 2>/dev/null
+ls -la /srv 2>/dev/null
+ls -la /var/www 2>/dev/null
+ls -la /var/www/html 2>/dev/null
+ls -la /usr/src/app 2>/dev/null
+
+# Cron inside container
+cat /etc/crontab 2>/dev/null
+ls -la /etc/cron.d 2>/dev/null
+ls -la /etc/cron.daily 2>/dev/null
+
+# Users
+cat /etc/passwd
+
+# Installed packages -- Debian/Ubuntu/Mint-based container
+dpkg -l 2>/dev/null
+
+# Alpine container
+apk info 2>/dev/null
+
+# RHEL/Fedora-type container
+rpm -qa 2>/dev/null
+
+
+# ============================================================
+# 7. DETERMINE WHICH SERVICE IS RUNNING
+# ============================================================
+
+# Start with the process list:
+ps aux 2>/dev/null
+
+# Then look for recognizable software/configurations:
+
+# Apache
+apache2 -v 2>/dev/null
+httpd -v 2>/dev/null
+
+# nginx
+nginx -v 2>&1
+
+# PHP
+php -v 2>/dev/null
+
+# Python
+python3 --version 2>/dev/null
+
+# Node.js
+node --version 2>/dev/null
+
+# MySQL/MariaDB
+mysql --version 2>/dev/null
+mariadb --version 2>/dev/null
+
+# PostgreSQL
+psql --version 2>/dev/null
+
+# Redis
+redis-server --version 2>/dev/null
+
+
+# ============================================================
+# 8. AUDIT THE CONTAINER FROM THE HOST
+# ============================================================
+
+# Processes
+sudo docker top CONTAINER
+
+# Resource usage
+sudo docker stats --no-stream CONTAINER
+
+# Files changed compared with the original image
+sudo docker diff CONTAINER
+
+# Networks
+sudo docker inspect \
+  --format '{{range $name,$network := .NetworkSettings.Networks}}{{println $name $network.IPAddress}}{{end}}' \
+  CONTAINER
+
+
+# ============================================================
+# 9. HIGH-PRIORITY SECURITY CHECKS
+# ============================================================
+
+# List privileged containers
+for c in $(sudo docker ps -aq); do
+    name=$(sudo docker inspect --format '{{.Name}}' "$c" | sed 's#^/##')
+    priv=$(sudo docker inspect --format '{{.HostConfig.Privileged}}' "$c")
+    echo "$name  privileged=$priv"
+done
+
+# Check mounts for every container
+for c in $(sudo docker ps -aq); do
+    echo
+    echo "===== $(sudo docker inspect --format '{{.Name}}' "$c") ====="
+
+    sudo docker inspect \
+      --format '{{range .Mounts}}{{println .Source " -> " .Destination " RW=" .RW}}{{end}}' \
+      "$c"
+done
+
+# Pay special attention to containers mounting:
+# /
+# /etc
+# /root
+# /home
+# /var/run/docker.sock
+# /var/lib/docker
+
+# Check exposed host ports
+sudo docker ps -a \
+  --format 'table {{.Names}}\t{{.Image}}\t{{.Ports}}'
+
+
+# ============================================================
+# 10. DOCKER COMPOSE
+# ============================================================
+
+sudo docker compose ps
+sudo docker compose config
+
+# If you're in the directory containing compose.yaml /
+# docker-compose.yml:
+sudo docker compose logs --tail 100
+
+
+# ============================================================
+# 11. DO NOT RANDOMLY DELETE CONTAINERS
+# ============================================================
+
+# Before changing anything determine:
+#
+# 1. What image is it using?
+# 2. What application/service does it provide?
+# 3. What host ports does it expose?
+# 4. What volumes/directories does it mount?
+# 5. Is it listed as a required critical service?
+# 6. Does another container depend on it?
+# 7. Is it managed by Docker Compose?
+#
+# Do not assume an unfamiliar container is malicious.
 
 ## Final Points
 
