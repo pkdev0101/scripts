@@ -130,6 +130,8 @@ POLICY_JSON="$(cat <<'JSON'
   "SitePerProcess": true,
   "WebRtcIPHandlingPolicy": "disable_non_proxied_udp",
 
+  "ComponentUpdatesEnabled": true,
+
   "PromptForDownloadLocation": true,
   "DownloadRestrictions": 1,
   "ImportAutofillFormData": false,
