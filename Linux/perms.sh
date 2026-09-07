@@ -357,14 +357,77 @@ FOUND_NONSYSTEM_OWNER=$(find /etc /bin /sbin /usr /lib /lib64 /boot /opt /root \
     -printf '%TY-%Tm-%Td %TH:%TM  %-10u  %m  %p\n' 2>/dev/null | sort) || true
 [ -n "$FOUND_NONSYSTEM_OWNER" ] && echo "$FOUND_NONSYSTEM_OWNER"
 
+# Ignore reviewed findings only while path, owner, group and mode match exactly.
+# Keep changed ownership/permissions and unlisted paths visible for review.
+filter_known_findings() {
+    local finding
+    while IFS= read -r finding; do
+        case "$finding" in
+            '/usr/sbin/mount.cifs root:root 4755' | \
+            '/usr/sbin/mount.ecryptfs_private root:root 4755' | \
+            '/usr/sbin/pppd root:dip 4754' | \
+            '/usr/bin/mount root:root 4755' | \
+            '/usr/bin/fusermount3 root:root 4755' | \
+            '/usr/bin/passwd root:root 4755' | \
+            '/usr/bin/umount root:root 4755' | \
+            '/usr/bin/vmware-user-suid-wrapper root:root 4755' | \
+            '/usr/bin/chsh root:root 4755' | \
+            '/usr/bin/pkexec root:root 4755' | \
+            '/usr/bin/su root:root 4755' | \
+            '/usr/bin/newgrp root:root 4755' | \
+            '/usr/bin/chfn root:root 4755' | \
+            '/usr/bin/gpasswd root:root 4755' | \
+            '/usr/bin/sudo root:root 4755' | \
+            '/usr/libexec/polkit-agent-helper-1 root:root 4755' | \
+            '/usr/lib/xorg/Xorg.wrap root:root 6755' | \
+            '/usr/lib/openssh/ssh-keysign root:root 4755' | \
+            '/usr/lib/dbus-1.0/dbus-daemon-launch-helper root:messagebus 4754' | \
+            '/usr/sbin/pam_extrausers_chkpwd root:shadow 2755' | \
+            '/usr/sbin/unix_chkpwd root:shadow 2755' | \
+            '/usr/bin/crontab root:crontab 2755' | \
+            '/usr/bin/write.ul root:tty 2755' | \
+            '/usr/bin/plocate root:plocate 2755' | \
+            '/usr/bin/expiry root:shadow 2755' | \
+            '/usr/bin/wall root:tty 2755' | \
+            '/usr/bin/chage root:shadow 2755' | \
+            '/usr/bin/ssh-agent root:_ssh 2755' | \
+            '/usr/libexec/camel-lock-helper-1.2 root:mail 2755' | \
+            '/usr/lib/thunderbird/libsoftokn3.chk root:root 664' | \
+            '/usr/lib/thunderbird/libfreeblpriv3.chk root:root 664' | \
+            '/var/log/ubuntu-system-adjustments-stop.log root:root 644' | \
+            '/var/log/ubuntu-system-adjustments-start.log root:root 644' | \
+            '/var/log/mintsystem.log root:root 644' | \
+            '/var/log/faillog root:root 644' | \
+            '/var/log/alternatives.log root:root 644' | \
+            '/var/log/Xorg.0.log root:root 644' | \
+            '/var/log/mintsystem.timestamps root:root 644' | \
+            '/var/log/Xorg.0.log.old root:root 644' | \
+            '/var/log/dpkg.log root:root 644' | \
+            '/var/log/installer/telemetry root:root 644' | \
+            '/var/log/installer/initial-status.gz root:root 644' | \
+            '/var/log/installer/media-info root:root 644' | \
+            '/var/log/gpu-manager.log root:root 644' | \
+            '/var/log/fontconfig.log root:root 644' | \
+            '/var/log/ubuntu-system-adjustments-adjust-grub-title.log root:root 644' | \
+            '/var/log/vmware-network.log root:root 644' | \
+            '/var/log/apt/history.log root:root 644' | \
+            '/var/log/apt/eipp.log.xz root:root 644' | \
+            '/var/log/bootstrap.log root:root 644') ;;
+            *) printf '%s\n' "$finding" ;;
+        esac
+    done
+}
+
 echo "Checking for SUID files (privilege escalation risk - review each one)"
 FOUND_SUID=$(find / -xdev -type f -perm -4000 -exec stat -c "%n %U:%G %a" {} \; 2>/dev/null) || true
+FOUND_SUID=$(printf '%s\n' "$FOUND_SUID" | filter_known_findings)
 if [ -n "$FOUND_SUID" ]; then
     printf '%s\n' "$FOUND_SUID" | while IFS= read -r line; do printf '%sSUID  %s%s\n' "$RED" "$line" "$RESET"; done
 fi
 
 echo "Checking for SGID files (privilege escalation risk - review each one)"
 FOUND_SGID=$(find / -xdev -type f -perm -2000 -exec stat -c "%n %U:%G %a" {} \; 2>/dev/null) || true
+FOUND_SGID=$(printf '%s\n' "$FOUND_SGID" | filter_known_findings)
 if [ -n "$FOUND_SGID" ]; then
     printf '%s\n' "$FOUND_SGID" | while IFS= read -r line; do printf '%sSGID  %s%s\n' "$YELLOW" "$line" "$RESET"; done
 fi
@@ -379,6 +442,7 @@ echo "Checking for writable library files"
 FOUND_WRITABLE_LIB=$(find /lib /lib64 /usr/lib \
     -xdev -type f -perm /022 \
     -exec stat -c "%n %U:%G %a" {} \; 2>/dev/null) || true
+FOUND_WRITABLE_LIB=$(printf '%s\n' "$FOUND_WRITABLE_LIB" | filter_known_findings)
 [ -n "$FOUND_WRITABLE_LIB" ] && echo "$FOUND_WRITABLE_LIB"
 
 echo "Checking for overly permissive log files"
@@ -387,6 +451,7 @@ FOUND_PERMISSIVE_LOG=$(find /var/log -xdev -type f -perm /0137 \
     ! -name 'btmp' \
     ! -name 'lastlog' \
     -exec stat -c "%n %U:%G %a" {} \; 2>/dev/null) || true
+FOUND_PERMISSIVE_LOG=$(printf '%s\n' "$FOUND_PERMISSIVE_LOG" | filter_known_findings)
 [ -n "$FOUND_PERMISSIVE_LOG" ] && echo "$FOUND_PERMISSIVE_LOG"
 
 echo "Checking SSH configuration"
