@@ -15,6 +15,8 @@
 #       AllowRemoteRoot=false
 #   - Audit and repair dangerous PAM bypass lines in GDM PAM files
 #   - Preserve Ubuntu's normal common-auth/common-account/common-session stack
+#   - Enable GNOME screensaver lock (requires GNOME desktop)
+#   - Set GNOME session idle-delay to 15 minutes (900 seconds)
 #   - Back up every file before modifying it
 #
 # IMPORTANT:
@@ -604,10 +606,44 @@ stat -c '%A %a %U:%G %n' \
 
 
 # ----------------------------------------------------------------------
-# 14. Finish
+# 14. GNOME Screensaver Hardening
 # ----------------------------------------------------------------------
 
-section "14. DONE"
+section "14. GNOME SCREENSAVER HARDENING"
+
+echo "Hardening GNOME screensaver settings..."
+
+if command -v gsettings >/dev/null 2>&1; then
+    echo "[*] Setting screensaver lock-enabled..."
+    if gsettings set org.gnome.desktop.screensaver lock-enabled true 2>/dev/null; then
+        echo "[+] Screensaver lock enabled"
+    else
+        echo "[!] WARNING: Could not set screensaver lock-enabled (may require user session)"
+    fi
+
+    echo "[*] Setting idle-delay to 15 minutes (900 seconds)..."
+    if gsettings set org.gnome.desktop.session idle-delay 900 2>/dev/null; then
+        echo "[+] Idle-delay set to 900 seconds"
+    else
+        echo "[!] WARNING: Could not set idle-delay (may require user session)"
+    fi
+
+    echo ""
+    echo "Verification (if in GNOME session):"
+    gsettings get org.gnome.desktop.screensaver lock-enabled 2>/dev/null || echo "  (screensaver lock: not available in non-GNOME environment)"
+    gsettings get org.gnome.desktop.session idle-delay 2>/dev/null || echo "  (idle-delay: not available in non-GNOME environment)"
+else
+    echo "[!] gsettings not available (GNOME desktop not installed)"
+    echo "[!] Screensaver settings will be skipped"
+fi
+
+echo ""
+
+# ----------------------------------------------------------------------
+# 15. Finish
+# ----------------------------------------------------------------------
+
+section "15. DONE"
 
 echo "Backup:"
 echo "  $BACKUP_DIR"
