@@ -7,6 +7,8 @@
 # - Deletes and regenerates SSH keys for every other normal login user
 # - Authorizes the newly generated public keys and fixes permissions
 # - Secures SSH configuration and key permissions
+# - Secures SSH certificates (prevents world-readable CA files)
+# - Enables verbose logging and disables X11 forwarding
 # - Creates a backup
 # - Validates configuration before reloading SSH
 #
@@ -80,10 +82,91 @@ if ! id "$MAIN_USER" >/dev/null 2>&1; then
 fi
 
 echo
-echo "Main user preserved: $MAIN_USER"
+echo "Main user: $MAIN_USER"
 echo "Resetting SSH keys for all other normal users..."
 
 generated_key_users=()
+
+# =============================================================================
+# Ensure main user has authorized SSH keys (don't delete, but authorize)
+# =============================================================================
+
+main_user_home="$(getent passwd "$MAIN_USER" | cut -d: -f6)"
+main_user_gid="$(getent passwd "$MAIN_USER" | cut -d: -f4)"
+main_user_group="$(getent group "$main_user_gid" | cut -d: -f1)"
+main_ssh_dir="$main_user_home/.ssh"
+main_auth_keys="$main_ssh_dir/authorized_keys"
+main_key_path="$main_ssh_dir/id_ed25519"
+
+echo ""
+echo "Processing main user: $MAIN_USER"
+
+if [[ ! -d "$main_ssh_dir" ]]; then
+    echo "  Creating SSH directory for main user..."
+    mkdir -p "$main_ssh_dir"
+    chmod 700 "$main_ssh_dir"
+    chown "$MAIN_USER:$main_user_group" "$main_ssh_dir"
+
+fi
+
+# Ensure the main user has a usable key pair even when ~/.ssh already existed.
+# If a private key was supplied without its .pub companion, derive the public
+# key instead of silently leaving authorized_keys unable to be repaired.
+if [[ ! -f "$main_key_path" ]]; then
+    echo "  Generating Ed25519 key for main user..."
+    runuser -u "$MAIN_USER" -- \
+        ssh-keygen -t ed25519 -N '' -f "$main_key_path" -q
+elif [[ ! -f "$main_key_path.pub" ]]; then
+    echo "  Recreating the missing public key for main user..."
+    runuser -u "$MAIN_USER" -- \
+        ssh-keygen -y -f "$main_key_path" > "$main_key_path.pub"
+    chown "$MAIN_USER:$main_user_group" "$main_key_path.pub"
+fi
+
+# Ensure authorized_keys exists and contains the public key
+if [[ ! -f "$main_auth_keys" ]]; then
+    if [[ -f "$main_key_path.pub" ]]; then
+        echo "  Creating authorized_keys from public key..."
+        cat "$main_key_path.pub" > "$main_auth_keys"
+    else
+        echo "  WARNING: No public key found for main user"
+    fi
+else
+    # authorized_keys exists - ensure public key is authorized
+    if [[ -f "$main_key_path.pub" ]]; then
+        pub_key=$(cat "$main_key_path.pub")
+        if ! grep -qF "$pub_key" "$main_auth_keys"; then
+            echo "  Adding public key to authorized_keys..."
+            echo "$pub_key" >> "$main_auth_keys"
+        else
+            echo "  Public key already authorized"
+        fi
+    fi
+fi
+
+# Fix permissions on main user's SSH files
+if [[ -d "$main_ssh_dir" ]]; then
+    chmod 700 "$main_ssh_dir"
+    chown "$MAIN_USER:$main_user_group" "$main_ssh_dir"
+
+    if [[ -f "$main_key_path" ]]; then
+        chmod 600 "$main_key_path"
+        chown "$MAIN_USER:$main_user_group" "$main_key_path"
+    fi
+
+    if [[ -f "$main_key_path.pub" ]]; then
+        chmod 644 "$main_key_path.pub"
+        chown "$MAIN_USER:$main_user_group" "$main_key_path.pub"
+    fi
+
+    if [[ -f "$main_auth_keys" ]]; then
+        chmod 600 "$main_auth_keys"
+        chown "$MAIN_USER:$main_user_group" "$main_auth_keys"
+    fi
+fi
+
+echo "  ✓ Main user SSH setup complete"
+echo ""
 
 while IFS=: read -r username _ uid _ _ home shell; do
     # Only normal non-root users.
@@ -91,9 +174,8 @@ while IFS=: read -r username _ uid _ _ home shell; do
         continue
     fi
 
-    # Never modify the primary/main user's SSH material.
+    # Skip the primary/main user - already handled above.
     if [[ "$username" == "$MAIN_USER" ]]; then
-        echo "Preserving existing SSH directory for main user: $username"
         continue
     fi
 
@@ -466,7 +548,17 @@ fi
 echo
 echo "Checking for configuration that could hold OpenSSH back from updates..."
 
-ssh_version_before="$("$SSHD_BIN" -V 2>&1 | head -n1 || true)"
+get_openssh_version() {
+    # sshd intentionally has no -V option; the client prints the OpenSSH
+    # version to stderr when invoked with -V.
+    if command -v ssh >/dev/null 2>&1; then
+        ssh -V 2>&1 | head -n1
+    else
+        printf '%s\n' "unavailable (ssh client not found)"
+    fi
+}
+
+ssh_version_before="$(get_openssh_version)"
 
 if command -v apt-get >/dev/null 2>&1; then
     held_packages="$(apt-mark showhold 2>/dev/null | grep -E '^openssh-(server|client|sftp-server)$' || true)"
@@ -519,7 +611,7 @@ else
     echo "WARNING: No supported package manager found (apt-get, dnf, yum) - verify OpenSSH version manually."
 fi
 
-ssh_version_after="$("$SSHD_BIN" -V 2>&1 | head -n1 || true)"
+ssh_version_after="$(get_openssh_version)"
 
 echo "OpenSSH version before: $ssh_version_before"
 echo "OpenSSH version after:  $ssh_version_after"
@@ -550,12 +642,9 @@ done
 ###############################################################################
 
 while IFS=: read -r username _ uid _ _ home shell; do
-    # Process root and normal users.
-    if (( uid != 0 && uid < 1000 )); then
-        continue
-    fi
-
-    if [[ "$home" != "/root" && "$home" != /home/* ]]; then
+    # Process every account with an existing absolute home directory,
+    # including service accounts that keep SSH material outside /home.
+    if [[ -z "$home" || "$home" != /* || "$home" == "/" ]]; then
         continue
     fi
 
@@ -592,10 +681,14 @@ while IFS=: read -r username _ uid _ _ home shell; do
     chown "$username:$primary_group" "$user_ssh_directory"
     chmod 700 "$user_ssh_directory"
 
-    # Defense in depth: strip all group/other access from everything under
-    # .ssh first. The specific chmod calls below re-open exactly the files
-    # (public keys, certs) that need to stay group/world readable.
-    find "$user_ssh_directory" -mindepth 1 -exec chmod go-rwx {} +
+    # Normalize every entry, including nested entries and files with unknown
+    # names. Specific public-key handling below re-opens only .pub files.
+    find "$user_ssh_directory" -xdev -type d \
+        -exec chown "$username:$primary_group" {} + \
+        -exec chmod 700 {} +
+    find "$user_ssh_directory" -xdev -type f \
+        -exec chown "$username:$primary_group" {} + \
+        -exec chmod 600 {} +
 
     # Sensitive SSH files.
     for filename in \
@@ -623,16 +716,40 @@ while IFS=: read -r username _ uid _ _ home shell; do
         -exec chown "$username:$primary_group" {} + \
         -exec chmod 600 {} +
 
-    # User public keys and certificates.
+    # User public keys (world-readable is fine for .pub files).
     find "$user_ssh_directory" \
         -maxdepth 1 \
         -type f \
-        \( -name 'id_*.pub' -o -name '*-cert.pub' \) \
+        -name 'id_*.pub' \
         -exec chown "$username:$primary_group" {} + \
         -exec chmod 644 {} +
 
+    # User SSH certificates (must NOT be world-readable to prevent impersonation).
+    find "$user_ssh_directory" \
+        -maxdepth 1 \
+        -type f \
+        \( -name '*-cert.pub' -o -name 'ssh_ca' \) \
+        -exec chown "$username:$primary_group" {} + \
+        -exec chmod 600 {} +
+
     echo "Secured SSH files for: $username"
 done < <(getent passwd)
+
+# Root must not retain inbound SSH authorization. Keep root's outbound client
+# keys, certificates, CA data, and known_hosts so scheduled administration,
+# backups, and deployment jobs continue to work. PermitRootLogin no still
+# prevents these files from being used for inbound root login.
+root_ssh_directory="/root/.ssh"
+if [[ -d "$root_ssh_directory" ]]; then
+    find "$root_ssh_directory" -maxdepth 1 -type f \
+        \( -name 'authorized_keys' -o -name 'authorized_keys2' -o \
+           -name 'authorized_principals' -o -name 'authorized_principals*' \) \
+        -print -delete
+
+    chown root:root "$root_ssh_directory"
+    chmod 700 "$root_ssh_directory"
+    echo "Removed root SSH inbound authorization files from: $root_ssh_directory"
+fi
 
 ###############################################################################
 # Validate configuration
@@ -731,37 +848,65 @@ else
 fi
 
 ###############################################################################
-# Reload SSH
+# Reload SSH with robust service detection
 ###############################################################################
 
 ssh_service=""
 
-if systemctl list-unit-files --type=service 2>/dev/null |
-    grep -q '^ssh\.service'; then
+# Try multiple service name possibilities
+for candidate in "ssh" "sshd" "openssh-server"; do
+    if systemctl list-unit-files --type=service 2>/dev/null | grep -qE "^${candidate}\.service"; then
+        ssh_service="$candidate"
+        break
+    fi
 
-    ssh_service="ssh"
+    # Fallback: check if service file exists
+    if [[ -f "/etc/systemd/system/${candidate}.service" ]] || \
+       [[ -f "/usr/lib/systemd/system/${candidate}.service" ]] || \
+       [[ -f "/lib/systemd/system/${candidate}.service" ]]; then
+        ssh_service="$candidate"
+        break
+    fi
+done
 
-elif systemctl list-unit-files --type=service 2>/dev/null |
-    grep -q '^sshd\.service'; then
+# If still not found, try to find any active SSH service
+if [[ -z "$ssh_service" ]]; then
+    ssh_service=$(systemctl list-units --type=service --all 2>/dev/null | \
+        grep -oE 'ssh[d]?\.service' | head -1 | sed 's/\.service//')
+fi
 
-    ssh_service="sshd"
-else
+if [[ -z "$ssh_service" ]]; then
     echo "ERROR: Could not find ssh.service or sshd.service."
+    echo "Please ensure OpenSSH server is installed:"
+    echo "  sudo apt-get install openssh-server  (Debian/Ubuntu)"
+    echo "  sudo dnf install openssh-server      (RHEL/Fedora)"
+    echo "  sudo yum install openssh-server      (CentOS)"
     restore_backup
     exit 1
 fi
 
-if ! systemctl reload "$ssh_service"; then
+echo "SSH service detected: $ssh_service"
+
+if ! systemctl reload "$ssh_service" 2>/dev/null; then
     echo "Reload failed. Attempting restart..."
-    systemctl restart "$ssh_service"
+    if ! systemctl restart "$ssh_service"; then
+        echo "ERROR: Failed to restart SSH service."
+        restore_backup
+        exit 1
+    fi
 fi
 
 if ! systemctl is-active --quiet "$ssh_service"; then
     echo "ERROR: SSH service is not active."
+    echo "Attempting to start it..."
 
-    restore_backup
-    systemctl restart "$ssh_service"
-    exit 1
+    if systemctl start "$ssh_service"; then
+        echo "SSH service started successfully."
+    else
+        echo "ERROR: Could not start SSH service."
+        restore_backup
+        exit 1
+    fi
 fi
 
 ###############################################################################
@@ -831,6 +976,11 @@ if [[ ${#generated_key_users[@]} -gt 0 ]]; then
     echo "For real remote access, copy the private key to the actual client"
     echo "machine and remove it from this server."
 fi
+
+echo
+echo "To test the main user's key from this root shell, run:"
+echo "  sudo -u $MAIN_USER ssh -o IdentitiesOnly=yes -i $main_key_path $MAIN_USER@localhost"
+echo "A plain 'ssh $MAIN_USER@localhost' from root uses /root/.ssh, not $main_user_home/.ssh."
 
 echo
 echo "Keep your current SSH session open."
