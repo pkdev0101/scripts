@@ -1,7 +1,25 @@
 #!/usr/bin/env bash
 
+# Compatible with Ubuntu 22.04, Ubuntu 24.04, and Linux Mint 21.x.
+# Ubuntu 24.02 was not an Ubuntu release; this supports the 24.04 LTS release.
+
 set -u
 IFS=$'\n\t'
+
+if [[ -r /etc/os-release ]]; then
+  . /etc/os-release
+else
+  echo "Cannot determine the operating system from /etc/os-release" >&2
+  exit 1
+fi
+
+case "${ID:-}:${VERSION_ID:-}:${ID_LIKE:-}" in
+  ubuntu:22.04:*|ubuntu:24.04:*|linuxmint:21.*:*|linuxmint:*:*ubuntu*) ;;
+  *)
+    echo "WARNING: this script was tested for Ubuntu 22.04/24.04 and Linux Mint 21.x." >&2
+    echo "Detected: ${PRETTY_NAME:-unknown}" >&2
+    ;;
+esac
 
 # Determine the real desktop user, even if the script is launched with sudo.
 if [[ -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]]; then
@@ -13,26 +31,30 @@ fi
 TARGET_HOME="$(getent passwd "$TARGET_USER" | cut -d: -f6)"
 TARGET_GROUP="$(id -gn "$TARGET_USER")"
 
-if [[ -z "$TARGET_HOME" || ! -d "$TARGET_HOME" ]]; then
+if [[ -z "$TARGET_HOME" || ! -d "$TARGET_HOME" || "$TARGET_USER" == "root" ]]; then
   echo "Could not determine a valid home directory for $TARGET_USER"
+  echo "Run it from the desktop user's session with: sudo bash $0"
   exit 1
 fi
 
 echo "Configuring Firefox for user: $TARGET_USER"
 echo "Home directory: $TARGET_HOME"
 
-# Normal APT/DEB Firefox profile path.
-firefoxProfilePath="$TARGET_HOME/.mozilla/firefox"
-
-# Former Snap Firefox profile path, used only as a fallback.
-snapFirefoxProfilePath="$TARGET_HOME/snap/firefox/common/.mozilla/firefox"
-
-if [[ ! -d "$firefoxProfilePath" && -d "$snapFirefoxProfilePath" ]]; then
-  echo "Normal Firefox profile directory was not found."
-  echo "Using former Snap profile directory:"
-  echo "  $snapFirefoxProfilePath"
-  firefoxProfilePath="$snapFirefoxProfilePath"
-fi
+# Firefox profile roots used by Ubuntu/Mint package formats:
+#   DEB:     ~/.mozilla/firefox
+#   Snap:    ~/snap/firefox/common/.mozilla/firefox
+#   Flatpak: ~/.var/app/org.mozilla.firefox/.mozilla/firefox
+firefoxProfilePath=""
+for candidate in \
+  "$TARGET_HOME/.mozilla/firefox" \
+  "$TARGET_HOME/snap/firefox/common/.mozilla/firefox" \
+  "$TARGET_HOME/.var/app/org.mozilla.firefox/.mozilla/firefox"; do
+  if [[ -f "$candidate/profiles.ini" ]] ||
+     find "$candidate" -mindepth 1 -maxdepth 1 -type d -print -quit 2>/dev/null | grep -q .; then
+    firefoxProfilePath="$candidate"
+    break
+  fi
+done
 
 if [[ ! -d "$firefoxProfilePath" ]]; then
   echo "No Firefox profile directory found for $TARGET_USER."
@@ -122,8 +144,32 @@ if [[ -z "$profileFolder" || ! -d "$profileFolder" ]]; then
   exit 1
 fi
 
+# Apply the policy to every profile in this Firefox profile root. The profile
+# selected above is kept first for backwards-compatible output; additional
+# profiles are discovered by their prefs.js file.
+profileFolders=("$profileFolder")
+while IFS= read -r candidate; do
+  [[ -n "$candidate" && -d "$candidate" ]] || continue
+  already_seen=false
+  for existing in "${profileFolders[@]}"; do
+    [[ "$existing" == "$candidate" ]] && already_seen=true && break
+  done
+  [[ "$already_seen" == false ]] && profileFolders+=("$candidate")
+done < <(
+  find "$firefoxProfilePath" -mindepth 2 -maxdepth 2 -type f -name prefs.js \
+    -printf '%h\n' 2>/dev/null | sort -u
+)
+
 echo "Using Firefox profile:"
-echo "  $profileFolder"
+printf '  %s\n' "${profileFolders[@]}"
+
+# Firefox can rewrite prefs while it exits. Do not edit a live profile.
+if pgrep -u "$TARGET_USER" -x firefox >/dev/null 2>&1 ||
+   pgrep -u "$TARGET_USER" -x firefox-bin >/dev/null 2>&1; then
+  echo "Firefox is still running for $TARGET_USER. Close every Firefox window"
+  echo "and run this script again so the profile can be updated safely."
+  exit 1
+fi
 
 # Path to user.js.
 userJsPath="$profileFolder/user.js"
@@ -349,17 +395,19 @@ temporaryFile="$(mktemp)"
 awk '
   {
     lines[NR]=$0
-    if (match($0, /^[[:space:]]*user_pref\("([^"]+)"/, m)) {
-      last[m[1]]=NR
-      key_for_line[NR]=m[1]
+    key=""
+    if ($0 ~ /^[[:space:]]*user_pref\("/) {
+      key=$0
+      sub(/^[[:space:]]*user_pref\("/, "", key)
+      sub(/".*$/, "", key)
+      last[key]=NR
+      key_for_line[NR]=key
     }
   }
   END {
     for (i=1; i<=NR; i++) {
       key=key_for_line[i]
-      if (key == "" || last[key] == i) {
-        print lines[i]
-      }
+      if (key == "" || last[key] == i) print lines[i]
     }
   }
 ' "$userJsPath" > "$temporaryFile"
@@ -373,10 +421,106 @@ fi
 
 chmod 600 "$userJsPath"
 
+setting_count=$(grep -cE '^[[:space:]]*user_pref\("' "$userJsPath" 2>/dev/null || true)
+if (( setting_count == 0 )); then
+  echo "ERROR: no Firefox preferences were written to $userJsPath" >&2
+  echo "Restoring the previous user.js from $backupPath" >&2
+  cp -a "$backupPath" "$userJsPath"
+  if [[ $EUID -eq 0 ]]; then
+    chown "$TARGET_USER:$TARGET_GROUP" "$userJsPath"
+  fi
+  exit 1
+fi
+
+# Prepare a backup for every additional profile and validate its profile path.
+configured_profiles=1
+profile_backups=("$backupPath")
+for profileFolder in "${profileFolders[@]:1}"; do
+  userJsPath="$profileFolder/user.js"
+  touch "$userJsPath"
+  if [[ $EUID -eq 0 ]]; then
+    chown "$TARGET_USER:$TARGET_GROUP" "$userJsPath"
+  fi
+  chmod 600 "$userJsPath"
+
+  profileBackup="$userJsPath.backup.$(date +%Y%m%d-%H%M%S)"
+  cp -a "$userJsPath" "$profileBackup"
+  if [[ $EUID -eq 0 ]]; then
+    chown "$TARGET_USER:$TARGET_GROUP" "$profileBackup"
+  fi
+
+  for setting in "${stigSettings[@]}"; do
+    update_or_append_setting "$setting"
+  done
+
+  temporaryFile="$(mktemp)"
+  awk '
+    {
+      lines[NR]=$0
+      key=""
+      if ($0 ~ /^[[:space:]]*user_pref\("/) {
+        key=$0
+        sub(/^[[:space:]]*user_pref\("/, "", key)
+        sub(/".*$/, "", key)
+        last[key]=NR
+        key_for_line[NR]=key
+      }
+    }
+    END {
+      for (i=1; i<=NR; i++) {
+        key=key_for_line[i]
+        if (key == "" || last[key] == i) print lines[i]
+      }
+    }
+  ' "$userJsPath" > "$temporaryFile"
+  cat "$temporaryFile" > "$userJsPath"
+  rm -f "$temporaryFile"
+
+  if [[ $EUID -eq 0 ]]; then
+    chown "$TARGET_USER:$TARGET_GROUP" "$userJsPath"
+  fi
+  chmod 600 "$userJsPath"
+
+  profileSettingCount=$(grep -cE '^[[:space:]]*user_pref\("' "$userJsPath" 2>/dev/null || true)
+  if (( profileSettingCount == 0 )); then
+    echo "ERROR: no Firefox preferences were written to $userJsPath" >&2
+    cp -a "$profileBackup" "$userJsPath"
+    if [[ $EUID -eq 0 ]]; then
+      chown "$TARGET_USER:$TARGET_GROUP" "$userJsPath"
+    fi
+    continue
+  fi
+
+  configured_profiles=$((configured_profiles + 1))
+  profile_backups+=("$profileBackup")
+done
+
+# Replace each profile's user.js with the managed policy exactly. Existing
+# preferences are intentionally not merged; the backups above are the only
+# retained copies of the previous user.js files.
+for profileFolder in "${profileFolders[@]}"; do
+  userJsPath="$profileFolder/user.js"
+  managedTemporaryFile="$(mktemp)"
+  printf '%s\n' "${stigSettings[@]}" > "$managedTemporaryFile"
+  cat "$managedTemporaryFile" > "$userJsPath"
+  rm -f "$managedTemporaryFile"
+  if [[ $EUID -eq 0 ]]; then
+    chown "$TARGET_USER:$TARGET_GROUP" "$userJsPath"
+  fi
+  chmod 600 "$userJsPath"
+done
+setting_count=${#stigSettings[@]}
+
 echo
 echo "Firefox configuration has been updated."
-echo "Profile: $profileFolder"
-echo "user.js: $userJsPath"
-echo "Backup:  $backupPath"
+echo "Profiles configured: $configured_profiles/${#profileFolders[@]}"
+for profileFolder in "${profileFolders[@]}"; do
+  echo "  Profile: $profileFolder"
+done
+echo "Managed preferences written per profile: $setting_count"
+echo "Existing user.js preferences were replaced; prior files are in the backups above."
+echo "Backups:"
+printf '  %s\n' "${profile_backups[@]}"
 echo
 echo "Close and reopen Firefox for the preferences to take effect."
+echo "Verify a setting in about:config (for example, dom.security.https_only_mode)."
