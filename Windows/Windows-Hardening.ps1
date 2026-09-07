@@ -246,6 +246,12 @@ reg add "HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager" 
 reg add "HKCU\Control Panel\International\User Profile" /v HttpAcceptLanguageOptOut /t REG_DWORD /d 1 /f
 reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\CurrentVersion\PushNotifications" /v NoToastApplicationNotificationOnLockScreen /t REG_DWORD /d 1 /f
 reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ModuleLogging" /v EnableModuleLogging /t REG_DWORD /d 1 /f
+# ============================================================
+# LOCAL PASSWORD POLICY
+# Enforce 24 unique passwords before an old password can be reused.
+# ============================================================
+net accounts /uniquepw:24
+
 reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\DeviceGuard" /v EnableVirtualizationBasedSecurity /t REG_DWORD /d 1 /f
 reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\DeviceGuard" /v RequirePlatformSecurityFeatures /t REG_DWORD /d 3 /f
 reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\DeviceGuard" /v LsaCfgFlags /t REG_DWORD /d 1 /f
@@ -519,6 +525,11 @@ reg add "HKLM\Software\Policies\Microsoft\Windows\EventLog\Setup" /v "EnableLogg
 reg add "HKCU\Control Panel\Desktop" /v ScreenSaveActive /t REG_SZ /d 1 /f
 reg add "HKCU\Control Panel\Desktop" /v SCRNSAVE.EXE /t REG_SZ /d "C:\Windows\System32\scrnsave.scr" /f
 reg add "HKCU\Control Panel\Desktop" /v ScreenSaverIsSecure /t REG_SZ /d 1 /f
+# Enforce password-protected screensaver through user policy as well.
+reg add "HKCU\Software\Policies\Microsoft\Windows\Control Panel\Desktop" /v ScreenSaveActive /t REG_SZ /d 1 /f
+reg add "HKCU\Software\Policies\Microsoft\Windows\Control Panel\Desktop" /v ScreenSaverIsSecure /t REG_SZ /d 1 /f
+reg add "HKCU\Software\Policies\Microsoft\Windows\Control Panel\Desktop" /v ScreenSaveTimeOut /t REG_SZ /d 900 /f
+
 reg add "HKLM\Software\Policies\Microsoft\Windows\Feeds" /v EnableLegacyAuth /t REG_DWORD /d 0 /f
 reg add "HKCU\Software\Policies\Microsoft\Windows\SmartCard" /v ForceKeyProtection /t REG_DWORD /d 1 /f
 reg add "HKLM\Software\Policies\Microsoft\Windows\PowerShell\ExecutionPolicy" /v ExecutionPolicy /t REG_SZ /d "RemoteSigned" /f
