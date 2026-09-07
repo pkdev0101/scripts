@@ -9,6 +9,16 @@
 # Comment lines (lines beginning with "#") and blank lines are ignored.
 #
 # Modified for Linux.  --marekm
+#
+# ============================================================================
+# HARDENED CONFIGURATION - Results from running login_defs.sh
+# ============================================================================
+# This file shows the hardened settings applied by the login_defs.sh script.
+# All values marked "HARDENED:" represent security-optimized settings.
+#
+# File permissions (UMASK/HOME_MODE) are left at system defaults for
+# compatibility and to avoid login issues.
+# ============================================================================
 
 # REQUIRED for useradd/userdel/usermod
 #   Directory where mailboxes reside, _or_ name of file, relative to the
@@ -44,10 +54,11 @@ FAILLOG_ENAB		yes
 #
 # Enable display of unknown usernames when login failures are recorded.
 #
-# WARNING: Unknown usernames may become world readable. 
+# WARNING: Unknown usernames may become world readable.
 # See #290803 and #298773 for details about how this could become a security
 # concern
-LOG_UNKFAIL_ENAB	no
+# HARDENED: yes - Log unknown login attempts for audit trail
+LOG_UNKFAIL_ENAB	yes
 
 #
 # Enable logging of successful logins
@@ -162,8 +173,11 @@ HOME_MODE	0750
 #	PASS_MIN_DAYS	Minimum number of days allowed between password changes.
 #	PASS_WARN_AGE	Number of days warning given before a password expires.
 #
-PASS_MAX_DAYS	90
-PASS_MIN_DAYS   10
+# HARDENED: 60 days max (force change every 2 months for maximum security)
+PASS_MAX_DAYS	60
+# HARDENED: 7 days min (prevent users from circumventing password history)
+PASS_MIN_DAYS   7
+# HARDENED: 14 days warning (adequate notice before expiration)
 PASS_WARN_AGE	14
 
 #
@@ -198,20 +212,22 @@ SUB_GID_COUNT		    65536
 # in of 3 retries. However, this is a safe fallback in case you are using
 # an authentication module that does not enforce PAM_MAXTRIES.
 #
-LOGIN_RETRIES		5
+# HARDENED: 3 retries max (tighter brute-force protection)
+LOGIN_RETRIES		3
 
 #
 # Max time in seconds for login
 #
-LOGIN_TIMEOUT		60
+# HARDENED: 30 seconds (prevent hanging, faster detection of stalled sessions)
+LOGIN_TIMEOUT		30
 
 #
 # Which fields may be changed by regular users using chfn - use
 # any combination of letters "frwh" (full name, room number, work
 # phone, home phone).  If not defined, no changes are allowed.
 # For backward compatibility, "yes" = "rwh" and "no" = "frwh".
-# 
-CHFN_RESTRICT		rwh
+# HARDENED: empty (no fields can be changed) - Prevent impersonation attacks
+CHFN_RESTRICT
 
 #
 # Should login be allowed if we can't cd to the home directory?
@@ -369,7 +385,9 @@ NONEXISTENT	/nonexistent
 #ENVIRON_FILE
 #NOLOGINS_FILE
 #ISSUE_FILE
-PASS_MIN_LEN 10
+# HARDENED: 14 characters (align with PAM pwquality minimum requirement)
+PASS_MIN_LEN 14
+# HARDENED: 90 characters max (prevent truncation attacks)
 PASS_MAX_LEN 90
 #ULIMIT
 #ENV_HZ

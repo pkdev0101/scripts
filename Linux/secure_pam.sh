@@ -222,6 +222,37 @@ chmod 644 "$PWQUALITY"
 echo "[+] Password-quality policy hardened."
 
 # ----------------------------------------------------------------------
+# ACCESS.CONF HARDENING
+# Remove insecure :ALL:ALL line that allows authenticated users from anywhere
+# ----------------------------------------------------------------------
+
+echo
+echo "[*] Hardening /etc/security/access.conf ..."
+
+ACCESS_CONF="/etc/security/access.conf"
+if [[ -f "$ACCESS_CONF" ]]; then
+    # Backup if not already backed up
+    if [[ ! -f "$BACKUP/access.conf" ]]; then
+        cp "$ACCESS_CONF" "$BACKUP/access.conf"
+    fi
+
+    # Remove the insecure :ALL:ALL line (allows authenticated users from anywhere)
+    if grep -q ':ALL:ALL' "$ACCESS_CONF"; then
+        sed -i '/:ALL:ALL/d' "$ACCESS_CONF"
+        echo "[+] Removed insecure :ALL:ALL line from $ACCESS_CONF"
+    else
+        echo "[+] No insecure :ALL:ALL line found in $ACCESS_CONF"
+    fi
+
+    # Set proper permissions
+    chown root:root "$ACCESS_CONF"
+    chmod 644 "$ACCESS_CONF"
+    echo "[+] Access control policy hardened."
+else
+    echo "[!] $ACCESS_CONF not found (may not be configured)"
+fi
+
+# ----------------------------------------------------------------------
 # LIMITS.CONF HARDENING
 #
 # Requested baseline:
@@ -727,6 +758,18 @@ echo "Account lockout:"
 grep -nE '^[[:space:]]*auth[[:space:]].*pam_faillock\.so' "$COMMON_AUTH" || true
 
 echo
+echo "---- Access control policy verification ----------------"
+if [[ -f "$ACCESS_CONF" ]]; then
+    if grep -q ':ALL:ALL' "$ACCESS_CONF"; then
+        echo "[!] ALERT: Insecure :ALL:ALL still present in $ACCESS_CONF"
+    else
+        echo "[+] :ALL:ALL removed from access control policy"
+    fi
+    stat -c '%A %a %U:%G %n' "$ACCESS_CONF" 2>/dev/null || true
+else
+    echo "[INFO] $ACCESS_CONF not found"
+fi
+
 echo "---- PAM file permissions -------------------------------"
 stat -c '%A %a %U:%G %n' \
     "$COMMON_AUTH" \
@@ -734,7 +777,8 @@ stat -c '%A %a %U:%G %n' \
     "$COMMON_ACCOUNT" \
     "$PWQUALITY" \
     "$FAILLOCK" \
-    "$LIMITS_CONF" 2>/dev/null || true
+    "$LIMITS_CONF" \
+    "$ACCESS_CONF" 2>/dev/null || true
 
 echo
 echo "=========================================================="
