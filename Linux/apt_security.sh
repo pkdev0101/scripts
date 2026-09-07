@@ -84,6 +84,7 @@ Unattended-Upgrade::Mail "root";
 Unattended-Upgrade::MailOnlyOnError "true";
 Unattended-Upgrade::SyslogEnable "true";
 Unattended-Upgrade::Verbose "true";
+Unattended-Upgrade::Debug "false";
 EOF
 sudo chown root:root /etc/apt/apt.conf.d/99-security-hardening
 sudo chmod 644 /etc/apt/apt.conf.d/99-security-hardening
