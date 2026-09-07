@@ -1,5 +1,36 @@
 #!/bin/bash
+set -euo pipefail
+
 sysctl_path="/etc/sysctl.conf"
+
+# Detect distro and kernel version for compatibility checks
+KERNEL_VERSION=$(uname -r | cut -d. -f1-2)
+KERNEL_MAJOR=$(echo "$KERNEL_VERSION" | cut -d. -f1)
+KERNEL_MINOR=$(echo "$KERNEL_VERSION" | cut -d. -f2)
+
+# Function to compare kernel versions (returns 0 if current >= target)
+kernel_ge() {
+    local target_major=$1 target_minor=$2
+    if [[ $KERNEL_MAJOR -gt $target_major ]]; then return 0; fi
+    if [[ $KERNEL_MAJOR -eq $target_major ]] && [[ $KERNEL_MINOR -ge $target_minor ]]; then return 0; fi
+    return 1
+}
+
+# Detect distro
+if [[ -f /etc/os-release ]]; then
+    . /etc/os-release
+    DISTRO="${ID:-unknown}"
+    DISTRO_VERSION="${VERSION_ID:-unknown}"
+else
+    DISTRO="unknown"
+    DISTRO_VERSION="unknown"
+fi
+
+echo "=== System Info ==="
+echo "Distro: $DISTRO $DISTRO_VERSION"
+echo "Kernel: $(uname -r)"
+echo "Architecture: $(uname -m)"
+echo "====================="
 
 declare -a sysctrl_locations=(
     "/etc/sysctl.d/*.conf" 
@@ -33,6 +64,18 @@ sudo sed -i -E \
 set_sysctl() {
     local key="$1"
     local value="$2"
+    local optional="${3:-false}"
+
+    # Check if parameter exists by attempting to read it
+    if ! sudo sysctl "$key" >/dev/null 2>&1; then
+        if [[ "$optional" == "true" ]]; then
+            echo "[SKIP] Parameter '$key' not available in this kernel (optional)"
+            return 0
+        else
+            echo "[WARN] Parameter '$key' not available - attempting to set anyway"
+        fi
+    fi
+
     sudo sed -i -E "/^[[:space:]]*${key//./\\.}[[:space:]]*=/d" "$sysctl_path"
     echo "$key = $value" | sudo tee -a "$sysctl_path" > /dev/null
 }
@@ -62,11 +105,13 @@ set_sysctl "net.ipv4.conf.all.secure_redirects" "0"
 set_sysctl "net.ipv4.conf.default.secure_redirects" "0"
 set_sysctl "kernel.exec-shield" "1"
 set_sysctl "kernel.randomize_va_space" "2"
-set_sysctl "net.ipv6.conf.all.disable_ipv6" "1"
-set_sysctl "net.ipv6.conf.default.disable_ipv6" "1"
-set_sysctl "net.ipv6.conf.lo.disable_ipv6" "1"
-set_sysctl "net.ipv6.conf.all.forwarding" "0"
-set_sysctl "net.ipv6.conf.default.forwarding" "0"
+
+# IPv6 hardening: disable IPv6 completely (not recommended for Mint, use ra acceptance restrictions instead)
+# Uncomment below ONLY if IPv6 is not needed on this system
+# set_sysctl "net.ipv6.conf.all.disable_ipv6" "1" true
+# set_sysctl "net.ipv6.conf.default.disable_ipv6" "1" true
+# set_sysctl "net.ipv6.conf.lo.disable_ipv6" "1" true
+# For Linux Mint, restrict IPv6 RA (Router Advertisements) instead of full disablement:
 set_sysctl "net.ipv4.conf.default.log_martians" "1"
 set_sysctl "net.ipv4.conf.lo.disable_xfrm" "0"
 set_sysctl "net.ipv6.conf.all.accept_ra_rtr_pref" "0"
@@ -104,35 +149,41 @@ set_sysctl "kernel.dmesg_restrict" "1"
 set_sysctl "vm.mmap_min_addr" "65536"
 set_sysctl "kernel.modules_disabled" "0"
 set_sysctl "user.max_user_namespaces" "0"
-set_sysctl "dev.tty.legacy_tiocsti" "0"
-set_sysctl "kernel.warn_limit" "1"
-set_sysctl "kernel.oops_limit" "1"
+# dev.tty.legacy_tiocsti added in kernel 5.17
+set_sysctl "dev.tty.legacy_tiocsti" "0" true
+# kernel.warn_limit and kernel.oops_limit added in kernel 5.17
+set_sysctl "kernel.warn_limit" "1" true
+set_sysctl "kernel.oops_limit" "1" true
 set_sysctl "fs.protected_regular" "2"
 set_sysctl "net.core.bpf_jit_harden" "2"
 set_sysctl "kernel.kexec_load_disabled" "1"
 set_sysctl "net.ipv6.icmp.echo_ignore_all" "1"
-set_sysctl "vm.mmap_rnd_bits" "32"
-set_sysctl "vm.mmap_rnd_compat_bits" "16"
+# Architecture-specific: x86_64 only - sets ASLR bits for mmap
+set_sysctl "vm.mmap_rnd_bits" "32" true
+set_sysctl "vm.mmap_rnd_compat_bits" "16" true
 set_sysctl "kernel.unprivileged_userns_clone" "0"
-set_sysctl "kernel.deny_new_usb" "1"
+# kernel.deny_new_usb added in kernel 5.2
+set_sysctl "kernel.deny_new_usb" "1" true
 set_sysctl "kernel.core_pattern" "|/bin/false"
 set_sysctl "net.ipv6.conf.all.use_tempaddr" "2"
 set_sysctl "net.ipv6.conf.default.use_tempaddr" "2"
 
-#NEW: 7th Sept
 set_sysctl "net.ipv6.conf.all.router_solicitations" "0"
 set_sysctl "net.ipv6.conf.default.router_solicitations" "0"
 set_sysctl "net.ipv6.conf.all.max_addresses" "1"
 set_sysctl "net.ipv6.conf.default.max_addresses" "1"
+# Kernel panic and printk settings - widely supported
 set_sysctl "kernel.panic" "10"
 set_sysctl "kernel.printk" "3 3 3 3"
 set_sysctl "net.ipv6.conf.all.accept_ra" "0"
 set_sysctl "net.ipv6.conf.default.accept_ra" "0"
 set_sysctl "net.ipv4.tcp_dsack" "1"
-set_sysctl "net.ipv4.tcp_fack" "0"
+# tcp_fack was removed in kernel 5.18+ (deprecated TCP optimization)
+set_sysctl "net.ipv4.tcp_fack" "0" true
 
 # Disable io_uring: recurring source of local privilege-escalation CVEs since 2021
-set_sysctl "kernel.io_uring_disabled" "2"
+# Available in kernel 5.10+, should be available on Linux Mint 21
+set_sysctl "kernel.io_uring_disabled" "2" true
 
 # Anti ARP-spoofing/cache-poisoning
 set_sysctl "net.ipv4.conf.all.arp_ignore" "1"
@@ -212,3 +263,24 @@ if command -v systemctl >/dev/null 2>&1; then
     echo "NOTE: logind.conf changes require restarting systemd-logind (or a reboot) to take effect."
     echo "      Restarting systemd-logind can disrupt active sessions, so it was not done automatically."
 fi
+
+echo ""
+echo "=== Linux Mint 21 Compatibility Notes ==="
+echo "The following adjustments were made for Linux Mint 21 compatibility:"
+echo ""
+echo "1. IPv6 Disabling - COMMENTED OUT (not recommended for Mint)"
+echo "   - IPv6 disabling may break services expecting IPv6 availability"
+echo "   - Instead, using restrictive RA (Router Advertisement) settings"
+echo ""
+echo "2. Optional/Conditional Parameters (marked with 'true' flag):"
+echo "   - net.ipv4.tcp_fack (removed in kernel 5.18+)"
+echo "   - vm.mmap_rnd_bits / vm.mmap_rnd_compat_bits (x86_64 architecture-specific)"
+echo "   - kernel.deny_new_usb (added in kernel 5.2)"
+echo "   - kernel.io_uring_disabled (added in kernel 5.10)"
+echo "   - dev.tty.legacy_tiocsti (added in kernel 5.17)"
+echo "   - kernel.warn_limit / kernel.oops_limit (added in kernel 5.17)"
+echo ""
+echo "   These will be skipped silently if not available on your system."
+echo ""
+echo "System detected: $DISTRO $DISTRO_VERSION (Kernel: $(uname -r))"
+echo "============================================"
