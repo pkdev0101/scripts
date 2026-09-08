@@ -18,7 +18,29 @@ Set-WebConfigurationProperty -Filter system.webserver/directorybrowse -PSPath ii
 Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST'  -filter "system.webServer/directoryBrowse" -name "enabled" -value "False"
 Set-WebConfigurationProperty -pspath "MACHINE/WEBROOT/APPHOST/$website"  -filter "system.webServer/directoryBrowsing" -name "enabled" -value "False"
 #1.4 (L1) Ensure 'application pool identity' is configured for all application pools (Automated)
-Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -filter "system.applicationHost/applicationPools/add[@name='$website']/processModel" -name 'identityType' -value 'ApplicationPoolIdentity'
+# Force EVERY existing IIS application pool to use ApplicationPoolIdentity.
+# This changes pools using LocalSystem, LocalService, NetworkService, or SpecificUser.
+Get-ChildItem IIS:\AppPools | ForEach-Object {
+    $poolName = $_.Name
+    Write-Host "Setting application pool '$poolName' identity to ApplicationPoolIdentity..."
+    Set-ItemProperty -Path "IIS:\AppPools\$poolName" -Name processModel.identityType -Value ApplicationPoolIdentity
+}
+
+# Make ApplicationPoolIdentity the default for application pools as well.
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' `
+    -filter "system.applicationHost/applicationPools/applicationPoolDefaults/processModel" `
+    -name "identityType" -value "ApplicationPoolIdentity"
+
+# Verify every existing pool after enforcement.
+Get-ChildItem IIS:\AppPools | ForEach-Object {
+    $poolName = $_.Name
+    $identity = (Get-ItemProperty "IIS:\AppPools\$poolName").processModel.identityType
+    if ($identity -eq 'ApplicationPoolIdentity') {
+        Write-Host -ForegroundColor Green "[PASS] $poolName -> ApplicationPoolIdentity"
+    } else {
+        Write-Warning "[FAIL] $poolName -> $identity"
+    }
+}
 #1.6 (L1) Ensure 'application pool identity' is configured for anonymous user identity (Automated)
 Set-ItemProperty -Path IIS:\AppPools\$appPool -Name passAnonymousToken -Value True
 Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST'  -filter "system.applicationHost/applicationPools/applicationPoolDefaults" -name "passAnonymousToken" -value "True"
@@ -86,8 +108,8 @@ Set-WebConfigurationProperty -pspath "MACHINE/WEBROOT/APPHOST/$website"  -filter
 Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -filter "system.webServer/security/requestFiltering" -name "allowHighBitCharacters" -value "False"
 Set-WebConfigurationProperty -pspath "MACHINE/WEBROOT/APPHOST/$website" -filter "system.webServer/security/requestFiltering" -name "allowHighBitCharacters" -value "False"
 #4.5 (L1) Ensure Double-Encoded requests will be rejected (Automated)
-Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -filter "system.webServer/security/requestFiltering" -name "allowDoubleEscaping" -value "True"
-Set-WebConfigurationProperty -pspath "MACHINE/WEBROOT/APPHOST/$website" -filter "system.webServer/security/requestFiltering" -name "allowDoubleEscaping" -value "True"
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -filter "system.webServer/security/requestFiltering" -name "allowDoubleEscaping" -value "False"
+Set-WebConfigurationProperty -pspath "MACHINE/WEBROOT/APPHOST/$website" -filter "system.webServer/security/requestFiltering" -name "allowDoubleEscaping" -value "False"
 ##LEAVE OFF HERE - PICKUP LATER
 #4.6 (L1) Ensure 'HTTP Trace Method' is disabled (Manual)
 Add-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -filter "system.webServer/security/requestFiltering/verbs" -name "." -value @{verb='TRACE';allowed='False'}
@@ -242,7 +264,7 @@ Add-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST'  -filter "system.
 #X-Frame Options
 Add-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST'  -filter "system.webServer/httpProtocol/customHeaders" -name "." -value @{name='X-Frame-Options';value='DENY'}
 #X-XSS-Protection
-Add-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST'  -filter "system.webServer/httpProtocol/customHeaders" -name "." -value @{name='X-XSS-Protection';value='1; mode=block'}
+Add-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST'  -filter "system.webServer/httpProtocol/customHeaders" -name "." -value @{name='X-XSS-Protection';value='0'}
 
 ##FTP CONFIG
 #6.1 (L1) Ensure FTP requests are encrypted (Manual)
