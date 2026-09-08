@@ -229,6 +229,34 @@ Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST'  -filter "system.
 Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST'  -filter "system.applicationHost/sites/siteDefaults/logFile" -name "enabled" -value "True"
 Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST'  -filter "system.applicationHost/sites/siteDefaults/logFile" -name "logTargetW3C" -value "File,ETW"
 Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST'  -filter "system.applicationHost/log" -name "centralLogFileMode" -value "CentralW3C"
+#Ensure IIS W3C site logging is enabled and rolls over hourly
+#Apply to site defaults so newly created sites inherit the setting.
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -filter "system.applicationHost/sites/siteDefaults/logFile" -name "enabled" -value "True"
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -filter "system.applicationHost/sites/siteDefaults/logFile" -name "logFormat" -value "W3C"
+Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -filter "system.applicationHost/sites/siteDefaults/logFile" -name "period" -value "Hourly"
+
+#Apply hourly W3C logging to EVERY existing IIS website.
+Get-Website | ForEach-Object {
+    $siteName = $_.Name
+    Write-Host "Setting IIS logging for '$siteName' to W3C / Hourly..."
+    Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -location "$siteName" -filter "system.applicationHost/sites/site/logFile" -name "enabled" -value "True"
+    Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -location "$siteName" -filter "system.applicationHost/sites/site/logFile" -name "logFormat" -value "W3C"
+    Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -location "$siteName" -filter "system.applicationHost/sites/site/logFile" -name "period" -value "Hourly"
+    Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -location "$siteName" -filter "system.webServer/httpLogging" -name "dontLog" -value "False"
+    Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -location "$siteName" -filter "system.webServer/httpLogging" -name "selectiveLogging" -value "LogAll"
+}
+
+#Verify site logging configuration
+Get-Website | ForEach-Object {
+    $siteName = $_.Name
+    $log = Get-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -location "$siteName" -filter "system.applicationHost/sites/site/logFile" -name "."
+    if ($log.enabled -eq $true -and $log.logFormat -eq "W3C" -and $log.period -eq "Hourly") {
+        Write-Host -ForegroundColor Green "[PASS] $siteName -> IIS W3C logging enabled; rollover Hourly"
+    } else {
+        Write-Warning "[CHECK] $siteName -> enabled=$($log.enabled), format=$($log.logFormat), period=$($log.period)"
+    }
+}
+
 #Disable Bypassing of Login Page
 Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST'  -filter "system.webServer/security/authorization" -name "bypassLoginPages" -value "False"
 #Disable Basic Authentication
