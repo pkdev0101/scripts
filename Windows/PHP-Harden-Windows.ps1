@@ -303,6 +303,7 @@ $phpParams = @{
     "session.cookie_secure" = "On"
     "session.cookie_samesite" = "Strict"
     "session.cookie_lifetime" = "0"
+    "session.use_strict_mode" = "1"
 
     # SOAP Configuration
     "soap.wsdl_cache_enabled" = "1"
