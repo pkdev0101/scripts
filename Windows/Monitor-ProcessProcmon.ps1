@@ -243,13 +243,14 @@ try {
 
                 $outFile = Join-Path $outputDir "procmon_pid${tag}_${timestamp}_op_${safe}.csv"
                 $grouped[$opType] | Microsoft.PowerShell.Utility\Export-Csv -Path $outFile -NoTypeInformation -Force
-                Log "  ✓ $opType : $($grouped[$opType].Count) event(s)" Gray
+                Log "  [OK] $opType : $($grouped[$opType].Count) event(s)" Gray
                 $splitCount++
             }
             Log "Created $splitCount file(s) grouped by Operation type." Green
         }
     }
-} catch {
+}
+catch {
     Log "Error splitting by Operation: $($_.Exception.Message)" Yellow
 }
 
