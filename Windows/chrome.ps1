@@ -1,3 +1,55 @@
+#requires -RunAsAdministrator
+
+<#
+    Chrome Hardening - with Procmon-Derived Policy Audit
+    Adds Chrome policy detection and auditing to existing hardening
+#>
+
+# ============================================================
+# LOGGING FUNCTIONS (Procmon Pattern)
+# ============================================================
+
+function Write-Pass { param([string]$Message) Write-Host "[PASS]  $Message" -ForegroundColor Green }
+function Write-Warn { param([string]$Message) Write-Host "[WARN]  $Message" -ForegroundColor Yellow }
+function Write-Info { param([string]$Message) Write-Host "[INFO]  $Message" -ForegroundColor Gray }
+
+# ============================================================
+# PROCMON ENHANCEMENTS - PHASE 5 (Chrome)
+# ============================================================
+
+Write-Host ""
+Write-Host "========== GOOGLE CHROME POLICY AUDIT ==========" -ForegroundColor Cyan
+
+$ChromePolicyPath = "HKLM:\SOFTWARE\Policies\Google\Chrome"
+if (Test-Path -LiteralPath $ChromePolicyPath) {
+    Write-Pass "Machine-level Google Chrome policy key exists."
+    Write-Info "Chrome policies configured:"
+    try {
+        Get-ItemProperty -LiteralPath $ChromePolicyPath -ErrorAction Stop |
+            ForEach-Object { $_.PSObject.Properties } |
+            Where-Object { $_.Name -notlike "PS*" } |
+            ForEach-Object {
+                $name = $_.Name
+                $value = $_.Value
+                if ($value -is [array]) {
+                    Write-Host ("       {0}: {1}" -f $name, ($value -join ", "))
+                } else {
+                    Write-Host ("       {0}: {1}" -f $name, $value)
+                }
+            }
+    } catch {
+        Write-Warn "Unable to enumerate Chrome policies: $($_.Exception.Message)"
+    }
+} else {
+    Write-Warn "Machine-level Google Chrome policy key does not exist."
+}
+
+Write-Host ""
+
+# ============================================================
+# CHROME HARDENING CONFIGURATION
+# ============================================================
+
 # Specify the path to the Chrome registry key
 $chromeRegistryPath = "HKLM:\SOFTWARE\Policies\Google\Chrome"
 
