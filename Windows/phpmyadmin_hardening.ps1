@@ -5,6 +5,25 @@ XAMPP phpMyAdmin hardening. Run with -AuditOnly to preview.
 Reports database password setup as a manual follow-up; does not check or change passwords.
 Does not modify my.ini, database accounts, TLS, firewall rules or service ACLs.
 Backs up both edited files and restores them if validation fails.
+
+Changes applied:
+  - Switches phpMyAdmin to cookie authentication.
+  - Sets AllowNoPassword false so phpMyAdmin rejects empty-password logins.
+  - Disables arbitrary server selection.
+  - Clears effective auto-login user/password values from the managed runtime config.
+  - Generates or preserves a managed 32-character blowfish_secret.
+  - Limits phpMyAdmin access to the local machine with Apache Require local.
+  - Disables directory indexing and .htaccess overrides for phpMyAdmin.
+  - Denies access to the phpMyAdmin setup directory.
+
+Safety behavior:
+  - Supports -AuditOnly.
+  - Validates PHP syntax before applying config.inc.php.
+  - Validates Apache syntax before and after applying httpd-xampp.conf.
+  - Restores the original files if validation fails.
+  - Does not restart Apache automatically.
+  - Does not check or change MariaDB account passwords.
+
 References:
 https://docs.phpmyadmin.net/en/release_5_2_0/config.html
 https://www.apachefriends.org/faq_windows
