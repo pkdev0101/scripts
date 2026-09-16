@@ -1,8 +1,76 @@
-#Windows Defender Powershell Script For CyberPatriot
-#Some settings may not exist on the system
-# Ensure PowerShell is running as an administrator
+#requires -RunAsAdministrator
+
+<#
+    Windows Defender Hardening - with Procmon-Derived Auditing
+    Adds real-time status verification to existing Defender hardening
+#>
 
 Write-Host -ForegroundColor Green "Securing Defender"
+
+# ============================================================
+# LOGGING & HELPER FUNCTIONS (Procmon Pattern)
+# ============================================================
+
+function Write-Pass { param([string]$Message) Write-Host "[PASS]  $Message" -ForegroundColor Green }
+function Write-Warn { param([string]$Message) Write-Host "[WARN]  $Message" -ForegroundColor Yellow }
+function Write-Fixed { param([string]$Message) Write-Host "[FIXED] $Message" -ForegroundColor Cyan }
+function Write-Info { param([string]$Message) Write-Host "[INFO]  $Message" -ForegroundColor Gray }
+function Write-Fail { param([string]$Message) Write-Host "[FAIL]  $Message" -ForegroundColor Red }
+
+function Get-RegValueSafe {
+    param([string]$Path, [string]$Name)
+    try {
+        $item = Get-ItemProperty -LiteralPath $Path -Name $Name -ErrorAction Stop
+        return $item.$Name
+    }
+    catch { return $null }
+}
+
+function Set-DwordIfNeeded {
+    param([string]$Path, [string]$Name, [int]$Desired, [string]$Description)
+    $current = Get-RegValueSafe -Path $Path -Name $Name
+    if ($null -ne $current -and [int]$current -eq $Desired) {
+        Write-Pass ("{0} = {1}" -f $Description, $Desired)
+        return
+    }
+    Write-Warn ("{0}: current={1}, desired={2}" -f $Description, $current, $Desired)
+    try {
+        if (-not (Test-Path -LiteralPath $Path)) { New-Item -Path $Path -Force -ErrorAction Stop | Out-Null }
+        New-ItemProperty -LiteralPath $Path -Name $Name -PropertyType DWord -Value $Desired -Force -ErrorAction Stop | Out-Null
+        Write-Fixed ("{0} -> {1}" -f $Description, $Desired)
+    }
+    catch { Write-Fail ("Failed to set {0}: {1}" -f $Description, $_.Exception.Message) }
+}
+
+# ============================================================
+# PROCMON ENHANCEMENTS - PHASE 2
+# ============================================================
+
+Write-Host ""
+Write-Host "========== MICROSOFT DEFENDER STATUS AUDIT ==========" -ForegroundColor Cyan
+
+Set-DwordIfNeeded -Path "HKLM:\SOFTWARE\Microsoft\Windows Defender\Real-Time Protection" -Name "DisableRealTimeMonitoring" -Desired 0 -Description "Defender DisableRealTimeMonitoring"
+
+try {
+    $mp = Get-MpComputerStatus -ErrorAction Stop
+    if ($mp.RealTimeProtectionEnabled) {
+        Write-Pass "Microsoft Defender real-time protection is enabled."
+    } else {
+        Write-Warn "Microsoft Defender real-time protection is not enabled."
+        try {
+            Set-MpPreference -DisableRealtimeMonitoring $false -ErrorAction Stop
+            Write-Fixed "Requested Microsoft Defender real-time protection."
+        } catch {
+            Write-Warn ("Could not change Defender: {0}" -f $_.Exception.Message)
+        }
+    }
+    Write-Info ("Antivirus enabled: {0}" -f $mp.AntivirusEnabled)
+    Write-Info ("Antispyware enabled: {0}" -f $mp.AntispywareEnabled)
+} catch {
+    Write-Warn "Get-MpComputerStatus unavailable or Defender status could not be queried."
+}
+
+Write-Host ""
 
 #Process Mitigation and Exploit Guard
 Set-Processmitigation -System -Enable DEP,EmulateAtlThunks,BottomUp,HighEntropy,SEHOP,SEHOPTelemetry,TerminateOnError
@@ -129,6 +197,34 @@ Set-ItemProperty -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows\System" -Name 
 
 #Windows Defender AV must be configured to block the Potentially Unwanted Application (PUA) feature.
 Set-ItemProperty -Path "HKLM\Software\Policies\Microsoft\Windows Defender" -Name "PUAProtection" - Value 1
+
+# ============================================================
+# PROCMON FIREWALL STATUS AUDIT - PHASE 5 ENHANCEMENT
+# ============================================================
+
+Write-Host ""
+Write-Host "========== WINDOWS FIREWALL STATUS AUDIT ==========" -ForegroundColor Green
+
+try {
+    $profiles = Get-NetFirewallProfile -ErrorAction Stop
+    foreach ($profile in $profiles) {
+        if ($profile.Enabled) {
+            Write-Host "[PASS] $($profile.Name) firewall profile enabled." -ForegroundColor Green
+        } else {
+            Write-Host "[WARN] $($profile.Name) firewall profile is disabled." -ForegroundColor Yellow
+            try {
+                Set-NetFirewallProfile -Name $profile.Name -Enabled True -ErrorAction Stop
+                Write-Host "[FIXED] Enabled $($profile.Name) firewall profile." -ForegroundColor Cyan
+            } catch {
+                Write-Host "[FAIL] Could not enable $($profile.Name) firewall: $($_.Exception.Message)" -ForegroundColor Red
+            }
+        }
+    }
+} catch {
+    Write-Host "[WARN] Unable to query Windows Firewall profiles: $($_.Exception.Message)" -ForegroundColor Yellow
+}
+
+Write-Host ""
 
 #Firewall Advanced settings
 Write-Host -ForegroundColor Green "Securing Firewall"
