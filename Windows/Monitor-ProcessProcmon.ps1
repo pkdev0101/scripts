@@ -1,4 +1,4 @@
-#Requires -RunAsAdministrator
+﻿#Requires -RunAsAdministrator
 <#
 .SYNOPSIS
     Captures a Process Monitor (Procmon) trace scoped to one or more PIDs, exports it to CSV, and
@@ -227,30 +227,50 @@ if (Test-Path $regOut) { Log "Registry locations -> $regOut" Green }
 # ---------------------------------------------------------------------------
 try {
     Log 'Splitting events by Operation type...' Cyan
-    $rows = Microsoft.PowerShell.Utility\Import-Csv $csvOut
-    if ($rows.Count -gt 0) {
-        $opCol = ($rows[0].PSObject.Properties.Name | Where-Object { $_ -match '^Operation$' } | Select-Object -First 1)
-        if ($opCol) {
-            $grouped = $rows | Group-Object -Property $opCol -AsHashTable -AsString
-            $outputDir = Split-Path $csvOut
-            $timestamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+
+    $splitRows = Microsoft.PowerShell.Utility\Import-Csv -Path $csvOut
+
+    if ($splitRows -and $splitRows.Count -gt 0) {
+        $operationColumn = $splitRows[0].PSObject.Properties.Name |
+            Where-Object { $_ -eq 'Operation' } |
+            Select-Object -First 1
+
+        if ($operationColumn) {
+            $outputDir = Split-Path -Parent $csvOut
+            $splitStamp = Get-Date -Format 'yyyyMMdd-HHmmss'
             $splitCount = 0
 
-            foreach ($opType in ($grouped.Keys | Sort-Object)) {
-                $safe = [regex]::Replace($opType, '[\\/:*?"<>|]', '_') -replace '_+', '_'
-                $safe = $safe.Trim('_')
-                if (-not $safe) { $safe = 'unknown' }
+            $operationGroups = $splitRows | Group-Object -Property $operationColumn
 
-                $outFile = Join-Path $outputDir "procmon_pid${tag}_${timestamp}_op_${safe}.csv"
-                $grouped[$opType] | Microsoft.PowerShell.Utility\Export-Csv -Path $outFile -NoTypeInformation -Force
-                Log "  ✓ $opType : $($grouped[$opType].Count) event(s)" Gray
+            foreach ($group in $operationGroups) {
+                $opType = [string]$group.Name
+                $safe = [regex]::Replace($opType, '[\\/:*?"<>|]', '_')
+                $safe = $safe -replace '_+', '_'
+                $safe = $safe.Trim('_')
+
+                if ([string]::IsNullOrWhiteSpace($safe)) {
+                    $safe = 'unknown'
+                }
+
+                $outFile = Join-Path $outputDir ("procmon_pid{0}_{1}_op_{2}.csv" -f $tag, $splitStamp, $safe)
+                $group.Group | Microsoft.PowerShell.Utility\Export-Csv -Path $outFile -NoTypeInformation -Force
+
+                Log ("  {0} : {1} event(s)" -f $opType, $group.Count) Gray
                 $splitCount++
             }
-            Log "Created $splitCount file(s) grouped by Operation type." Green
+
+            Log ("Created {0} file(s) grouped by Operation type." -f $splitCount) Green
+        }
+        else {
+            Log 'Could not find the Operation column; skipping per-operation CSV files.' Yellow
         }
     }
-} catch {
-    Log "Error splitting by Operation: $($_.Exception.Message)" Yellow
+    else {
+        Log 'Filtered CSV contains no rows; skipping per-operation CSV files.' Yellow
+    }
+}
+catch {
+    Log ("Error splitting by Operation: {0}" -f $_.Exception.Message) Yellow
 }
 
 $csvOut
