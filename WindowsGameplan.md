@@ -1,6 +1,4 @@
 # Windows Gameplan
-## Unique ID: N7JD-G5MC-68TE
-## Tr ID: 5afa73fc-484f-436d-8105-720540f9370c
 # Gameplan
 
 ### ReadMe
@@ -251,6 +249,173 @@ Computer Configuration >> Administrative Templates >> Windows Components >> Remo
 Configure the policy value for Computer Configuration -> Administrative Templates -> Windows Components -> Remote Desktop Services -> Remote Desktop Session Host Security > Client Encryption Level "Very High and enabled”
 Configure the policy value for Computer Configuration -> Administrative Templates -> Windows Components -> Remote Desktop Services -> Remote Desktop Session Host> Security > Require secure rpc communication > enabled
 Computer Configuration >> Administrative Templates >> Windows Components >>  Remote Desktop Services >> Remote Desktop Session Host >>  Security >> Require the specific security layer for remote (RDP)  connections >> Enabled: SSL
+
+### Inject / Investigation Quick Commands
+
+Use these during injects or when you need to compare the current machine against your Windows Server 2022 baseline.
+
+#### Snapshot comparison
+
+```powershell
+.\Compare-Snapshot.ps1 -Library baselines_2022 -Collect -Hash -RecentDays 30
+```
+
+#### Monitor a suspicious or custom process with Procmon
+
+Replace `<PID>` with the process ID you want to investigate.
+
+```powershell
+.\Monitor-ProcessProcmon.ps1 -ProcessId <PID> -DurationSeconds 120
+```
+
+#### Custom / unknown service audit
+
+List services first:
+
+```powershell
+.\Custom-Service-Audit.ps1
+```
+
+Then investigate a specific service:
+
+```powershell
+.\Custom-Service-Audit.ps1 -ServiceName "<SERVICE_NAME>"
+```
+
+#### Useful process/service commands
+
+```powershell
+Get-CimInstance Win32_Service | Select Name,DisplayName,State,StartMode,StartName,ProcessId,PathName | Format-Table -AutoSize
+```
+
+```powershell
+Get-Process | Sort-Object ProcessName | Select ProcessName,Id,Path
+```
+
+```powershell
+Get-NetTCPConnection -State Listen | Sort-Object LocalPort | Select LocalAddress,LocalPort,OwningProcess
+```
+
+```powershell
+Get-NetUDPEndpoint | Sort-Object LocalPort | Select LocalAddress,LocalPort,OwningProcess
+```
+
+### IIS HTTPS / ASP.NET Inject Quick Setup
+
+If the ASP.NET application already works over HTTP and the inject requires it to be accessible over HTTPS, configure HTTPS through IIS. Do not modify the application unless the ReadMe/inject specifically requires it.
+
+#### 1. Check the IIS sites and existing bindings
+
+```powershell
+Import-Module WebAdministration
+Get-Website
+Get-WebBinding | Select protocol,bindingInformation
+```
+
+#### 2. Create `localhostssl` in the Web Hosting certificate store if it does not already exist
+
+```powershell
+$cert = Get-ChildItem Cert:\LocalMachine\WebHosting | Where-Object FriendlyName -eq "localhostssl" | Select-Object -First 1
+if (-not $cert) {
+    $cert = New-SelfSignedCertificate -DnsName "localhost" -CertStoreLocation "Cert:\LocalMachine\WebHosting" -FriendlyName "localhostssl"
+}
+$cert | Select Subject,FriendlyName,Thumbprint
+```
+
+#### 3. Find the IIS site name
+
+```powershell
+Get-Website | Select Name,State,PhysicalPath
+```
+
+Set the site you need to secure:
+
+```powershell
+$SiteName = "Default Web Site"
+```
+
+Change `Default Web Site` if the ReadMe/inject uses another site.
+
+#### 4. Add an HTTPS binding on TCP 443 if one is missing
+
+```powershell
+Import-Module WebAdministration
+
+if (-not (Get-WebBinding -Name $SiteName -Protocol https -ErrorAction SilentlyContinue)) {
+    New-WebBinding -Name $SiteName -Protocol https -Port 443 -IPAddress "*"
+}
+```
+
+#### 5. Attach `localhostssl` to the HTTPS binding
+
+```powershell
+$cert = Get-ChildItem Cert:\LocalMachine\WebHosting | Where-Object FriendlyName -eq "localhostssl" | Select-Object -First 1
+if (-not $cert) { throw "localhostssl certificate was not found." }
+
+Push-Location IIS:\SslBindings
+if (Test-Path "0.0.0.0!443") {
+    Remove-Item "0.0.0.0!443" -Force
+}
+New-Item "0.0.0.0!443" -Thumbprint $cert.Thumbprint -SSLFlags 0 | Out-Null
+Pop-Location
+```
+
+> If the ReadMe requires a hostname/SNI or the server already hosts multiple HTTPS sites, do not replace an existing `0.0.0.0:443` certificate binding blindly. Configure the required host binding instead.
+
+#### 6. Open Windows Firewall for HTTPS if needed
+
+```powershell
+if (-not (Get-NetFirewallRule -DisplayName "IIS HTTPS 443" -ErrorAction SilentlyContinue)) {
+    New-NetFirewallRule -DisplayName "IIS HTTPS 443" -Direction Inbound -Protocol TCP -LocalPort 443 -Action Allow
+}
+```
+
+#### 7. Test HTTPS BEFORE requiring SSL
+
+```powershell
+Get-WebBinding -Name $SiteName
+Get-NetTCPConnection -LocalPort 443 -State Listen
+Invoke-WebRequest https://localhost -UseBasicParsing -SkipCertificateCheck
+```
+
+If `-SkipCertificateCheck` is unavailable in the installed PowerShell version, test `https://localhost` in the browser.
+
+#### 8. Require SSL only after HTTPS is confirmed working and only if required
+
+```powershell
+Set-WebConfigurationProperty -PSPath "IIS:\" -Location $SiteName -Filter "system.webServer/security/access" -Name sslFlags -Value "Ssl"
+```
+
+#### 9. Final IIS HTTPS verification
+
+```powershell
+Get-Website
+Get-WebBinding | Select protocol,bindingInformation
+Get-NetTCPConnection -LocalPort 443 -State Listen
+Get-ChildItem Cert:\LocalMachine\WebHosting | Where-Object FriendlyName -eq "localhostssl" | Select Subject,FriendlyName,Thumbprint,NotAfter
+```
+
+Expected result:
+
+```text
+ASP.NET application works over HTTP
+        ↓
+Create/import certificate
+        ↓
+Add IIS HTTPS :443 binding
+        ↓
+Attach certificate
+        ↓
+Verify port 443
+        ↓
+Test https://localhost
+        ↓
+Require SSL only if required
+        ↓
+Test application again
+```
+
+
 ###  Secure IIS
 Service names
         1. IIS HTTP: W3SVC: World Wide Web Publishing Service
