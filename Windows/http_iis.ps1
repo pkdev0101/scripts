@@ -1314,13 +1314,55 @@ if ($AnyHTTPS) {
 
     Set-Header `
         "Strict-Transport-Security" `
-        "max-age=480; includeSubDomains"
+        "max-age=480;includeSubDomains; preload"
 
 }
 else {
 
     SKIP `
         "No HTTPS bindings detected; HSTS was not added"
+}
+
+
+# ============================================================
+# SELF-SIGNED CERTIFICATE
+#
+# Creates the checklist certificate if it does not already exist.
+# This does NOT automatically replace existing HTTPS bindings.
+# ============================================================
+
+Section "Self-Signed Certificate"
+
+try {
+
+    $ExistingCert = @(
+        Get-ChildItem Cert:\LocalMachine\WebHosting `
+            -ErrorAction SilentlyContinue |
+        Where-Object {
+            $_.FriendlyName -eq "localhostssl"
+        }
+    ) | Select-Object -First 1
+
+
+    if ($ExistingCert) {
+
+        OK "localhostssl certificate already exists in Web Hosting store"
+    }
+    else {
+
+        $NewCert = New-SelfSignedCertificate `
+            -DnsName "localhost" `
+            -CertStoreLocation "Cert:\LocalMachine\WebHosting" `
+            -FriendlyName "localhostssl" `
+            -ErrorAction Stop
+
+
+        OK "Created localhostssl certificate in Web Hosting store"
+    }
+}
+catch {
+
+    WARN "Could not create localhostssl certificate: $($_.Exception.Message)"
 }
 
 
@@ -2061,7 +2103,9 @@ Write-Host "15. dontLog = False and selectiveLogging = LogAll."
 Write-Host "16. Concurrent Requests = 10 if Dynamic IP Restrictions exists."
 Write-Host "17. C:\inetpub paths have no obvious broad Write/Modify permissions."
 Write-Host "18. C:\Windows\System32\inetsrv has no broad Write/Modify permissions."
-Write-Host "19. Test every HTTP/HTTPS website."
+Write-Host "19. HSTS = max-age=480;includeSubDomains; preload when HTTPS exists."
+Write-Host "20. localhostssl certificate exists in LocalMachine\WebHosting."
+Write-Host "21. Test every HTTP/HTTPS website."
 
 
 Write-Host ""
