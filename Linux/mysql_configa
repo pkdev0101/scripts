@@ -1,0 +1,362 @@
+# MYSQL / MARIADB HARDENING — COMMANDS AND CONFIGS ONLY
+
+# ============================================================
+# 1. BACK UP MYSQL CONFIGURATION
+# ============================================================
+
+sudo mkdir -p /root/mysql-security-backup-$(date +%Y%m%d-%H%M%S)
+sudo cp -a /etc/mysql /root/mysql-security-backup-$(date +%Y%m%d-%H%M%S)/mysql
+
+
+# ============================================================
+# 2. FIND SERVER CONFIG
+# ============================================================
+
+# Common MySQL:
+# /etc/mysql/mysql.conf.d/mysqld.cnf
+# /etc/mysql/mysql.conf.d/mysqld.conf
+# /etc/mysql/my.cnf
+
+# Common MariaDB:
+# /etc/mysql/mariadb.conf.d/50-server.cnf
+# /etc/mysql/mariadb.conf.d/50-mysqld_safe.cnf
+# /etc/mysql/my.cnf
+
+grep -RIlE '^[[:space:]]*\[mysqld\][[:space:]]*$' /etc/mysql
+
+
+# ============================================================
+# 3. REMOVE skip-grant-tables
+# ============================================================
+
+grep -RniE '^[#;]*[[:space:]]*skip-grant-tables' /etc/mysql
+
+# Remove any active/configured skip-grant-tables line from the active
+# [mysqld] server configuration.
+
+
+# ============================================================
+# 4. [mysqld] — COMMON MYSQL / MARIADB SETTINGS
+# ============================================================
+
+[mysqld]
+
+user = mysql
+bind-address = 127.0.0.1
+require_secure_transport = ON
+local-infile = 0
+secure-file-priv = /var/lib/mysql-files
+
+max_connections = 100
+
+log_error = /var/log/mysql/error.log
+slow_query_log = 1
+slow_query_log_file = /var/log/mysql/slow-queries.log
+long_query_time = 2
+
+
+# ============================================================
+# 5. MYSQL-ONLY [mysqld] SETTINGS
+# ============================================================
+
+# Add these only for MySQL:
+
+log-raw = OFF
+mysqlx-bind-address = 127.0.0.1
+tls_version = TLSv1.2,TLSv1.3
+skip-symbolic-links
+default_password_lifetime = 30
+
+
+# ============================================================
+# 6. MARIADB-ONLY [mysqld] SETTINGS
+# ============================================================
+
+# Add this for MariaDB:
+
+symbolic-links = 0
+
+# Only if the installed MariaDB version supports safe_user_create:
+
+safe-user-create = 1
+
+
+# ============================================================
+# 7. CHECK WHETHER MARIADB SUPPORTS safe_user_create
+# ============================================================
+
+sudo mariadb --protocol=socket -uroot -NBe \
+"SHOW VARIABLES LIKE 'safe_user_create';"
+
+
+# ============================================================
+# 8. SETTINGS THE SCRIPT DOES NOT FORCE
+# ============================================================
+
+# DO NOT automatically add these based on this script:
+
+# secure-auth=1
+# port=8083
+# skip-networking=1
+# innodb_buffer_pool_size=256M
+# innodb_log_file_size=64M
+# table_open_cache=256
+# log=/var/log/mysql-logfile
+
+
+# ============================================================
+# 9. CREATE secure-file-priv DIRECTORY
+# ============================================================
+
+sudo mkdir -p /var/lib/mysql-files
+sudo chown mysql:mysql /var/lib/mysql-files
+sudo chmod 750 /var/lib/mysql-files
+
+
+# ============================================================
+# 10. SECURE /etc/mysql
+# ============================================================
+
+sudo find /etc/mysql -xdev -type d -exec chmod o-w {} +
+sudo find /etc/mysql -xdev -type f -exec chmod o-w {} +
+
+# Replace SERVER_CONF with the actual active server config.
+SERVER_CONF="/etc/mysql/mysql.conf.d/mysqld.cnf"
+
+sudo chown root:root "$SERVER_CONF"
+sudo chmod 644 "$SERVER_CONF"
+
+
+# ============================================================
+# 11. SECURE MYSQL DATA DIRECTORY
+# ============================================================
+
+sudo chown mysql:mysql /var/lib/mysql
+sudo chmod 750 /var/lib/mysql
+
+
+# ============================================================
+# 12. SECURE /etc/mysql/debian.cnf
+# ============================================================
+
+if [ -f /etc/mysql/debian.cnf ]; then
+    sudo chown root:root /etc/mysql/debian.cnf
+    sudo chmod 600 /etc/mysql/debian.cnf
+fi
+
+
+# ============================================================
+# 13. SECURE MYSQL LOG DIRECTORY
+# ============================================================
+
+if [ -d /var/log/mysql ]; then
+    sudo chown mysql:adm /var/log/mysql 2>/dev/null || \
+        sudo chown mysql:mysql /var/log/mysql
+
+    sudo chmod 750 /var/log/mysql
+
+    sudo find /var/log/mysql \
+        -xdev \
+        -type f \
+        -exec chmod 640 {} +
+fi
+
+
+# ============================================================
+# 14. CHECK /etc/mysql ACLs
+# ============================================================
+
+sudo getfacl -R -p /etc/mysql
+
+
+# ============================================================
+# 15. REMOVE EXTENDED ACLs FROM /etc/mysql
+# ============================================================
+
+sudo find /etc/mysql -xdev \( -type f -o -type d \) -exec setfacl -b {} \;
+
+
+# ============================================================
+# 16. APPARMOR
+# ============================================================
+
+# MySQL:
+if [ -e /etc/apparmor.d/usr.sbin.mysqld ]; then
+    sudo aa-enforce /etc/apparmor.d/usr.sbin.mysqld
+fi
+
+# MariaDB:
+if [ -e /etc/apparmor.d/usr.sbin.mariadbd ]; then
+    sudo aa-enforce /etc/apparmor.d/usr.sbin.mariadbd
+fi
+
+
+# ============================================================
+# 17. CHECK HELD MYSQL / MARIADB PACKAGES
+# ============================================================
+
+apt-mark showhold | grep -Ei '^(mysql|mariadb|percona)'
+
+
+# ============================================================
+# 18. DATABASE USER REVIEW
+# ============================================================
+
+sudo mysql --protocol=socket -uroot -e \
+"SELECT User,Host,plugin FROM mysql.user ORDER BY User,Host;"
+
+
+# ============================================================
+# 19. CHECK ANONYMOUS USERS
+# ============================================================
+
+sudo mysql --protocol=socket -uroot -NBe \
+"SELECT User,Host FROM mysql.user WHERE User='';"
+
+
+# ============================================================
+# 20. CHECK NON-LOCAL ROOT ACCOUNTS
+# ============================================================
+
+sudo mysql --protocol=socket -uroot -NBe \
+"SELECT User,Host
+ FROM mysql.user
+ WHERE User='root'
+ AND Host NOT IN ('localhost','127.0.0.1','::1');"
+
+
+# ============================================================
+# 21. CHECK ACCOUNTS ACCESSIBLE FROM ANY HOST
+# ============================================================
+
+sudo mysql --protocol=socket -uroot -NBe \
+"SELECT User,Host FROM mysql.user WHERE Host='%';"
+
+
+# ============================================================
+# 22. CHECK EMPTY AUTHENTICATION STRINGS
+# ============================================================
+
+sudo mysql --protocol=socket -uroot -e \
+"SELECT User,Host,plugin
+ FROM mysql.user
+ WHERE authentication_string='' OR authentication_string IS NULL;"
+
+
+# ============================================================
+# 23. UDF REVIEW
+# ============================================================
+
+sudo mysql --protocol=socket -uroot -e \
+"SELECT name,ret,dl,type FROM mysql.func;"
+
+
+# ============================================================
+# 24. REMOVE ANONYMOUS USERS + TEST DATABASE
+# ============================================================
+
+sudo mysql --protocol=socket -uroot <<'SQL'
+DELETE FROM mysql.user WHERE User='';
+DROP DATABASE IF EXISTS test;
+DELETE FROM mysql.db WHERE Db='test' OR Db LIKE 'test\_%';
+FLUSH PRIVILEGES;
+SQL
+
+
+# ============================================================
+# 25. VALIDATE MYSQL CONFIG
+# ============================================================
+
+# MySQL:
+sudo mysqld --verbose --help >/dev/null
+
+# MariaDB:
+sudo mariadbd --verbose --help >/dev/null
+
+
+# ============================================================
+# 26. RESTART DATABASE SERVICE
+# ============================================================
+
+# MySQL:
+sudo systemctl restart mysql
+sudo systemctl is-active mysql
+
+# MariaDB:
+sudo systemctl restart mariadb
+sudo systemctl is-active mariadb
+
+
+# ============================================================
+# 27. DISPLAY HARDENING SETTINGS
+# ============================================================
+
+# Replace SERVER_CONF with the active config file.
+
+SERVER_CONF="/etc/mysql/mysql.conf.d/mysqld.cnf"
+
+awk '
+BEGIN { in_mysqld=0 }
+
+/^[[:space:]]*\[mysqld\][[:space:]]*$/ {
+    in_mysqld=1
+    print
+    next
+}
+
+/^[[:space:]]*\[[^]]+\][[:space:]]*$/ {
+    if (in_mysqld) exit
+}
+
+in_mysqld &&
+/^[[:space:]]*(user|bind-address|mysqlx-bind-address|require_secure_transport|tls_version|local-infile|skip-symbolic-links|symbolic-links|log-raw|safe-user-create|secure-file-priv|max_connections|default_password_lifetime|log_error|slow_query_log|slow_query_log_file|long_query_time)[[:space:]]*(=|$)/ {
+    print
+}
+' "$SERVER_CONF"
+
+
+# ============================================================
+# 28. CHECK DATABASE LISTENERS
+# ============================================================
+
+sudo ss -lntp | grep -E '(:3306|:33060)[[:space:]]'
+
+
+# ============================================================
+# 29. CHECK CONFIG PERMISSIONS
+# ============================================================
+
+SERVER_CONF="/etc/mysql/mysql.conf.d/mysqld.cnf"
+
+sudo stat -c '%A %a %U:%G %n' "$SERVER_CONF"
+
+
+# ============================================================
+# 30. CHECK IMPORTANT MYSQL VARIABLES
+# ============================================================
+
+sudo mysql --protocol=socket -uroot -e "
+SHOW VARIABLES WHERE Variable_name IN (
+'bind_address',
+'require_secure_transport',
+'local_infile',
+'secure_file_priv',
+'max_connections',
+'log_error',
+'slow_query_log',
+'slow_query_log_file',
+'long_query_time',
+'default_password_lifetime',
+'tls_version'
+);"
+
+
+# ============================================================
+# 31. CHECK SERVICE STATUS
+# ============================================================
+
+# MySQL:
+sudo systemctl status mysql --no-pager
+
+# MariaDB:
+sudo systemctl status mariadb --no-pager
