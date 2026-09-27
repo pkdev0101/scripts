@@ -1,0 +1,265 @@
+# VSFTPD — COMMANDS AND CONFIGS ONLY
+
+# ============================================================
+# 1. INSTALL PACKAGES
+# ============================================================
+
+sudo apt-get update
+sudo apt-get install -y vsftpd openssl ufw auditd
+sudo apt-get install -y fail2ban
+
+
+# ============================================================
+# 2. BACK UP VSFTPD CONFIG
+# ============================================================
+
+sudo cp -a /etc/vsftpd.conf /root/vsftpd.conf.backup.$(date +%Y%m%d-%H%M%S)
+
+
+# ============================================================
+# 3. CREATE REQUIRED DIRECTORIES
+# ============================================================
+
+sudo install -d -m 700 -o root -g root /etc/ssl/private
+sudo install -d -m 755 -o root -g root /etc/ssl/certs
+sudo install -d -m 755 -o root -g root /srv/ftp
+sudo install -d -m 755 -o root -g root /var/run/vsftpd/empty
+sudo install -d -m 755 -o root -g root /etc/ufw/applications.d
+sudo install -d -m 755 -o root -g root /etc/fail2ban/jail.d
+
+
+# ============================================================
+# 4. CREATE TLS CERTIFICATE
+# ============================================================
+
+sudo openssl req \
+  -x509 \
+  -nodes \
+  -newkey rsa:3072 \
+  -sha256 \
+  -days 825 \
+  -keyout /etc/ssl/private/vsftpd.key \
+  -out /etc/ssl/certs/vsftpd.crt \
+  -subj "/C=US/ST=California/L=San Diego/O=Local Server/OU=FTP/CN=$(hostname -f 2>/dev/null || hostname)"
+
+sudo chown root:root /etc/ssl/private/vsftpd.key /etc/ssl/certs/vsftpd.crt
+sudo chmod 600 /etc/ssl/private/vsftpd.key
+sudo chmod 644 /etc/ssl/certs/vsftpd.crt
+
+
+# ============================================================
+# 5. /etc/vsftpd.conf
+# ============================================================
+
+sudo tee /etc/vsftpd.conf > /dev/null <<'EOF'
+listen=YES
+listen_ipv6=NO
+listen_port=21
+
+local_enable=YES
+anonymous_enable=NO
+
+write_enable=NO
+local_umask=027
+
+local_root=/srv/ftp
+
+chroot_local_user=YES
+allow_writeable_chroot=NO
+
+dirmessage_enable=YES
+use_localtime=YES
+connect_from_port_20=YES
+
+xferlog_enable=YES
+xferlog_std_format=NO
+log_ftp_protocol=YES
+dual_log_enable=YES
+vsftpd_log_file=/var/log/vsftpd.log
+xferlog_file=/var/log/xferlog
+
+chmod_enable=NO
+force_dot_files=NO
+ascii_download_enable=NO
+ascii_upload_enable=NO
+ls_recurse_enable=NO
+hide_ids=YES
+delete_failed_uploads=YES
+
+ssl_enable=YES
+ssl_sslv2=NO
+ssl_sslv3=NO
+ssl_tlsv1=NO
+allow_anon_ssl=NO
+force_local_logins_ssl=YES
+force_local_data_ssl=YES
+require_ssl_reuse=NO
+ssl_ciphers=HIGH
+rsa_cert_file=/etc/ssl/certs/vsftpd.crt
+rsa_private_key_file=/etc/ssl/private/vsftpd.key
+
+userlist_enable=YES
+userlist_deny=YES
+userlist_file=/etc/ftpusers
+
+max_login_fails=3
+idle_session_timeout=300
+data_connection_timeout=120
+accept_timeout=60
+connect_timeout=60
+max_clients=25
+max_per_ip=5
+
+pasv_enable=YES
+pasv_min_port=64000
+pasv_max_port=65535
+
+pam_service_name=vsftpd
+secure_chroot_dir=/var/run/vsftpd/empty
+nopriv_user=nobody
+
+ftpd_banner=Authorized access only.
+EOF
+
+sudo chown root:root /etc/vsftpd.conf
+sudo chmod 600 /etc/vsftpd.conf
+
+
+# ============================================================
+# 6. LOG FILES
+# ============================================================
+
+sudo touch /var/log/vsftpd.log /var/log/xferlog
+sudo chown root:adm /var/log/vsftpd.log /var/log/xferlog
+sudo chmod 640 /var/log/vsftpd.log /var/log/xferlog
+
+
+# ============================================================
+# 7. /etc/ftpusers
+# ============================================================
+
+sudo touch /etc/ftpusers
+
+for acct in root daemon bin sys sync games man lp mail news uucp proxy \
+www-data backup list irc nobody systemd-network systemd-resolve \
+systemd-timesync messagebus sshd ftp gpsd; do
+    getent passwd "$acct" >/dev/null 2>&1 && \
+    grep -Fxq "$acct" /etc/ftpusers || echo "$acct" | sudo tee -a /etc/ftpusers >/dev/null
+done
+
+sudo chown root:root /etc/ftpusers
+sudo chmod 644 /etc/ftpusers
+
+
+# ============================================================
+# 8. UFW PROFILE
+# ============================================================
+
+sudo tee /etc/ufw/applications.d/vsftpd > /dev/null <<'EOF'
+[vsftpd]
+title=Secure FTP server
+description=vsftpd control connection and passive data ports
+ports=21,64000:65535/tcp
+EOF
+
+sudo chown root:root /etc/ufw/applications.d/vsftpd
+sudo chmod 644 /etc/ufw/applications.d/vsftpd
+
+sudo ufw app update vsftpd
+sudo ufw allow vsftpd comment 'vsftpd FTP control and passive data'
+sudo ufw --force enable
+
+
+# ============================================================
+# 9. FAIL2BAN CONFIG
+# ============================================================
+
+sudo tee /etc/fail2ban/jail.d/vsftpd.conf > /dev/null <<'EOF'
+[vsftpd]
+enabled = true
+port = 21
+filter = vsftpd
+logpath = /var/log/vsftpd.log
+backend = auto
+maxretry = 3
+findtime = 10m
+bantime = 1h
+EOF
+
+sudo chown root:root /etc/fail2ban/jail.d/vsftpd.conf
+sudo chmod 644 /etc/fail2ban/jail.d/vsftpd.conf
+
+sudo systemctl enable fail2ban
+sudo systemctl restart fail2ban
+
+
+# ============================================================
+# 10. AUDITD RULES
+# ============================================================
+
+VSFTPD_BIN="$(command -v vsftpd || echo /usr/sbin/vsftpd)"
+
+sudo tee /etc/audit/rules.d/vsftpd.rules > /dev/null <<EOF
+-w ${VSFTPD_BIN} -p wa -k vsftpd_binary
+-w /etc/vsftpd.conf -p wa -k vsftpd_config
+-w /etc/ssl/private/vsftpd.key -p wa -k vsftpd_tls
+-w /etc/ssl/certs/vsftpd.crt -p wa -k vsftpd_tls
+-w /etc/ftpusers -p wa -k vsftpd_userlist
+-w /etc/pam.d/vsftpd -p wa -k vsftpd_pam
+-w /etc/ufw/applications.d/vsftpd -p wa -k vsftpd_firewall
+-w /var/log/vsftpd.log -p wa -k vsftpd_logs
+-w /var/log/xferlog -p wa -k vsftpd_logs
+-w /etc/fail2ban/jail.d/vsftpd.conf -p wa -k vsftpd_fail2ban
+EOF
+
+sudo chown root:root /etc/audit/rules.d/vsftpd.rules
+sudo chmod 640 /etc/audit/rules.d/vsftpd.rules
+
+sudo systemctl enable auditd
+sudo augenrules --load
+
+
+# ============================================================
+# 11. ENABLE + RESTART VSFTPD
+# ============================================================
+
+sudo systemctl enable vsftpd
+sudo systemctl restart vsftpd
+
+
+# ============================================================
+# 12. VALIDATION / CHECK COMMANDS
+# ============================================================
+
+sudo systemctl --no-pager --full status vsftpd
+
+ss -lntp | grep -E '(:21[[:space:]]|:21$)'
+
+sudo ufw status verbose
+
+sudo openssl x509 \
+  -in /etc/ssl/certs/vsftpd.crt \
+  -noout \
+  -subject \
+  -issuer \
+  -dates
+
+sudo stat -c '%A %a %U:%G %n' \
+  /etc/vsftpd.conf \
+  /etc/ssl/certs/vsftpd.crt \
+  /etc/ssl/private/vsftpd.key
+
+grep -E '^(local_enable|chroot_local_user)=' /etc/vsftpd.conf
+
+sudo tail -n 20 /var/log/vsftpd.log
+
+sudo auditctl -l | grep -i vsftpd
+
+sudo fail2ban-client status vsftpd
+
+
+# ============================================================
+# 13. QUICK CONFIG CHECK
+# ============================================================
+
+grep -E '^(listen|listen_ipv6|listen_port|local_enable|anonymous_enable|write_enable|local_umask|local_root|chroot_local_user|allow_writeable_chroot|dirmessage_enable|use_localtime|connect_from_port_20|xferlog_enable|xferlog_std_format|log_ftp_protocol|dual_log_enable|vsftpd_log_file|xferlog_file|chmod_enable|force_dot_files|ascii_download_enable|ascii_upload_enable|ls_recurse_enable|hide_ids|delete_failed_uploads|ssl_enable|ssl_sslv2|ssl_sslv3|ssl_tlsv1|allow_anon_ssl|force_local_logins_ssl|force_local_data_ssl|require_ssl_reuse|ssl_ciphers|rsa_cert_file|rsa_private_key_file|userlist_enable|userlist_deny|userlist_file|max_login_fails|idle_session_timeout|data_connection_timeout|accept_timeout|connect_timeout|max_clients|max_per_ip|pasv_enable|pasv_min_port|pasv_max_port|pam_service_name|secure_chroot_dir|nopriv_user|ftpd_banner)=' /etc/vsftpd.conf
