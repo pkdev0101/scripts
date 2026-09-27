@@ -129,6 +129,7 @@ ls -la /usr/local/bin  # List local binaries
 ls -la /usr/local/sbin  # ...
 lsattr -r / | grep '-i-'  # List imutable files
 lsattr -r / | grep '-a-'  # List append only files
+sudo chattr -i /path/to/file
 ```
 
 ### Reinsall Core Utilities
@@ -156,6 +157,7 @@ This includes:
 - GECOS
   - Make sure that the GECOS feild does not contain bad info
   - It's best to clear the GECOS
+  - 'sudo usermod -c "" username'
 - Home Directory
   - `/root` for `root` user
   - `/home/<username>` for non-system users
