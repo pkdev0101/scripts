@@ -419,6 +419,69 @@ apt upgrade
 
 This will update all application on your system.
 
+### Flatpak Security Audit
+
+If Flatpak is installed, review installed applications, runtimes, remotes, and permission overrides. An unusual permission is not automatically malicious; compare findings with the README and the purpose of the application.
+
+```bash
+# Check whether Flatpak is installed
+command -v flatpak
+flatpak --version
+
+# List everything installed
+flatpak list
+
+# List applications and their source remote
+flatpak list --app --columns=application,origin
+
+# List runtimes
+flatpak list --runtime --columns=application,origin
+
+# List configured remotes and details
+flatpak remotes --show-details
+
+# Display all system-wide override files
+grep -Rni . /var/lib/flatpak/overrides 2>/dev/null
+
+# Search system overrides for high-risk/broad permissions
+grep -RniE \
+'filesystems=.*host|devices=all|session-bus|system-bus|sockets=.*x11|socket=.*x11' \
+/var/lib/flatpak/overrides 2>/dev/null
+
+# Find per-user Flatpak override directories
+find /home \
+  -path '*/.local/share/flatpak/overrides' \
+  -type d \
+  -print 2>/dev/null
+
+# Search per-user overrides for high-risk/broad permissions
+find /home \
+  -path '*/.local/share/flatpak/overrides' \
+  -type f \
+  -exec grep -HniE \
+  'filesystems=.*host|devices=all|session-bus|system-bus|sockets=.*x11|socket=.*x11' \
+  {} + 2>/dev/null
+
+# Inspect the effective permissions of a specific Flatpak application
+flatpak info --show-permissions APP_ID
+
+# Check the system Flatpak repository configuration for disabled GPG verification
+grep -nE '^\[remote |^gpg-verify=' /var/lib/flatpak/repo/config 2>/dev/null
+grep -n 'gpg-verify=false' /var/lib/flatpak/repo/config 2>/dev/null
+```
+
+Pay special attention to:
+
+- Unknown or unauthorized Flatpak applications.
+- Unknown or unauthorized remotes.
+- `filesystems=host` — broad host filesystem access.
+- `devices=all` — access to all devices.
+- `gpg-verify=false` — GPG verification disabled for a remote.
+- `session-bus` / `system-bus` — broad D-Bus access that should be reviewed.
+- X11 overrides such as `sockets=x11` — review whether the application actually requires X11.
+
+Do not automatically delete an application, remote, or override only because one of these permissions exists. Confirm it is unauthorized or unnecessary first.
+
 ## Authentication & Limits
 
 The 3 key files here are: 
@@ -1388,11 +1451,21 @@ Set to `644` by default.
 To check for SUID/SGID bits, run this command:
 
 ```bash
-find / -type f \( -perm -u=s -o -perm -g=s \)  # Find SUID/SGID bit
-chmod -s -g /path/to/file  # Remove SUID & SGID bits of a file
+# Find all files with SUID or SGID bits
+find / -xdev -type f \( -perm -4000 -o -perm -2000 \) -ls 2>/dev/null
+
+# Remove SUID and SGID from ONE confirmed unauthorized file
+chmod u-s,g-s /path/to/file
+
+# Remove SUID and SGID bits from ALL matching files.
+# WARNING: Review the list first. Legitimate system programs may require these bits.
+find / -xdev -type f \( -perm -4000 -o -perm -2000 \) -exec chmod u-s,g-s {} + 2>/dev/null
+
+# Verify what remains
+find / -xdev -type f \( -perm -4000 -o -perm -2000 \) -ls 2>/dev/null
 ```
 
-Run this command & potentially baseline the results with previous images to find unauthorized SUID and SGID bits.
+Run the audit command first and compare the results with the README, authorized software, package defaults, or previous images. Remove SUID/SGID bits only when they are confirmed unauthorized; some legitimate system binaries depend on them.
 
 ### Capabilities
 
