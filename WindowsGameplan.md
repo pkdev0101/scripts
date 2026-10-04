@@ -732,7 +732,8 @@ gpedit.msc > Computer Configuration > Administrative Templates > System > Logon 
         - Settings > Anti-Spam > SpamAssassin > Check “Use SpamAssassin"
   - hMailServer blocks executable attachments 
       - Settings > Anti-Spam > Anti-Virus > Block Attachments > Check “Block all attachments with the following extensions”
-
+  - hMail Server is using autoban
+     - Settings > Protocol > Advanced > Auto-ban > Enable autoban > 3 logon attempts within 30 minutes for 1 hour
 ## Wordpress
 - ### Installation
     - Start and install Apache, MySQL, and PHP from Xampp
