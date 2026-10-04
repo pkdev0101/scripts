@@ -193,17 +193,6 @@ TCP/IP NetBIOS Helper:Stopped-Disabled
    ```
     Control Panel > Programs > Default Programs > Choose Defaults by File Type
     ```
-### Secure SMB
-SMB Eternal Blue security vulnerability has been mitigated, but SMB is still enabled through SMBv3- Set-SmbServerConfiguration -EnableSMB2Protocol $true
-Set-SmbServerConfiguration -EnableSMB1Protocol $false
-SMB Server rejects unencrypted access - Set-SmbServerConfiguration - RejectUnencryptedAccess $true
-SMB Server requires packet signing - Set-SmbServerConfiguration -RequireSecuritySignature $true
-Insecure logins are disabled for SMB client - Set-SmbClientConfiguration -EnableInsecureGuestLogons $false
-Artifacts Share has been encrypted, and encrypting data is available serverwide - 4 pts
-After you create the Artifacts share: Set-SmbShare –Name Artifacts -EncryptData $true
-Set-SmbServerConfiguration -EncryptData $true
-Everyone no longer has full control access to Artifacts folder 
-- 3 pts 
 
 ### Secure RDP
 Disable Clipboard Redirection in RDP - 3
