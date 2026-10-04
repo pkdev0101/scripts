@@ -73,20 +73,6 @@ dism /Online /Cleanup-Image /<Scan, Check, or Restore>Health
 5. Its .exe file might also be replaced with malware, so another good idea is to check it's registry path
 6. Remember to restart the image
 ### Enable firewall and fix firewall issues
-1. Run `firewall.ps1`
-2. Click on `Restore defualts`
-    1. Fixing Error 0x80070422: Windows Defender Firewall can't change some of your settings
-    ```powershell
-Defender no longer excludes all IP addresses - 5 pts - Remove-MpPreference -ExclusionIPAddress “*”
-Windows Defender Antivirus scans emails - 4 pts - Set-MpPreference -DisableEmailScanning $false
-Windows Defender Blocks Webshell creation for Servers
-Windows Defender does not allow high level threats - 3 pts
-Set-MpPreference -HighThreatDefaultAction Quarantine
-Computer Configuration > Administrative Templates > Windows Components > Windows Defender Antivirus > Windows Defender Exploit Guard > Attack Surface Reduction > Configure Attack Surface Reduction Rules to Enabled > Show > Set Value name to “a8f5898e-1dc8-49a9-9878-85004b8a61e6” > Set Value to 1
-Set HKLM\SOFTWARE\Policies\Microsoft\Windows Defender\Windows Defender Exploit Guard\ASR\Rules\c0033c00-d16d-4114-a5a0-dc9b3a7d2ceb
-Value to “1”
-Set HKLM\SOFTWARE\Policies\Microsoft\Windows Defender\Windows Defender Exploit Guard\ASR\Rules\c1db55ab-c21a-4637-bb3f-a12568109d35
-Value to “1”
 # reset windows defender service parameters
     reg add "HKLM\System\CurrentControlSet\Services\Mpssvc" /f /v "Start" /t REG_DWORD /d 2
     ``` 
@@ -195,16 +181,6 @@ TCP/IP NetBIOS Helper:Stopped-Disabled
 ###  Forbidden Files
 1. Use everything.exe to look for things like password files, credit cards etc. Malwarebytes will catch unauthorized hacking tools and malware. Look for .txt, .xml, .php, .exe, .ps1, .bat, .py, .js, .mp3, .mp4, .wav, .mov, .png, .jpg, .jpeg, and .gif, and .ogg. (Theres definitely more, add them as you find them.)
 1. Search for different keyterms or phrases through everything.exe. Like password, pass, netcat, nc, john, or nssm.exe (non-sucking service manager)
-Critical Services: ETP Server
-ETP Server is allowed and enabled - C:\Program Files\Everything\Everything.ini > allow_etp_server=1
-HTTP Server through Everything is disabled -C:\Program Files\Everything\Everything.ini > allow_http_server=0
-ETP server no longer allows file downloads - Everything.exe > Tools > Options > ETP Server > Uncheck box that says “Allow file downloads”
-ETP Server and Everything.exe verbose logging enabled - 4 pts
-C:\Users\CyberAegis\AppData\Roaming\Everything\Everything.ini > etp_server_logging_enabled = 1
-C:\Users\CyberAegis\AppData\Roaming\Everything\Everything.ini > debug_log = 1
-C:\Users\CyberAegis\AppData\Roaming\Everything\Everything.ini > verbose = 1
-Everything.exe checks for updates on startup - 2 pts
-C:\Users\CyberAegis\AppData\Roaming\Everything\Everything.ini > check_for_updates_on_startup = 1
 ###  Uncatgorized System Settings
 1. Enable DEP for file explorer sysdm.cpl => Advanced => Performance => Data Execution Prevention => Turn on DEP for all programs and services except those I select
 2. Remove all selected programs and services to be excluded by DEP
