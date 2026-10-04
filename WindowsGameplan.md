@@ -721,6 +721,18 @@ gpedit.msc > Computer Configuration > Administrative Templates > System > Logon 
 - Check the permissions on files and directories
 - SMTP VRFY Command Disabled
     - mmc.exe > MailEnable Management > Servers > localhost > Services and Connectors > SMTP (right click) > Properties > Advanced SMTP > Allowed SMTP Commands > Uncheck VRFY
+## hMail
+- hMail Server does not allow plain text authentication
+      - Settings > Protocols > SMTP > RFC Compliance > Uncheck “Allow plain text authentication”
+- hMail Server is using ClamAV
+      - Settings > Anti-Spam > Anti-Virus > ClamAV > Check “Use ClamAV”
+- hMail Server is no longer using insecure ciphers
+      - Settings > Protocol > Advanced > SSL/TLS > Uncheck all except TLS v1.
+- hMail Server is using SpamAssassin
+        - Settings > Anti-Spam > SpamAssassin > Check “Use SpamAssassin"
+  - hMailServer blocks executable attachments 
+      - Settings > Anti-Spam > Anti-Virus > Block Attachments > Check “Block all attachments with the following extensions”
+
 ## Wordpress
 - ### Installation
     - Start and install Apache, MySQL, and PHP from Xampp
