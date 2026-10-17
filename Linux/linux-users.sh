@@ -12,8 +12,9 @@
 # The detected MAIN_USER password and password-aging values are not changed.
 #
 # IMPORTANT:
-# The default password below is shared by every other authorized account.
-# Change it before running, or pass a different value like:
+# A temporary password is requested interactively unless DEFAULT_PASSWORD is set.
+# The same temporary password is used for other authorized accounts; rotate it later.
+# You can pass a value like:
 #   sudo DEFAULT_PASSWORD='A_Strong_Temporary_Password!' ./linux-users-admins.sh
 
 set -Eeuo pipefail
@@ -24,7 +25,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 USERS_FILE="$SCRIPT_DIR/Users.txt"
 ADMINS_FILE="$SCRIPT_DIR/Admins.txt"
 
-DEFAULT_PASSWORD="${DEFAULT_PASSWORD:-CyberPatriot1!}"
+DEFAULT_PASSWORD="${DEFAULT_PASSWORD:-}"
 
 # Password-aging policy for every authorized account except MAIN_USER.
 PASSWORD_MIN_DAYS="${PASSWORD_MIN_DAYS:-7}"
@@ -36,7 +37,7 @@ ADMIN_GROUPS=("sudo" "admin" "wheel")
 # UID-0 accounts other than root are treated as root imposters and removed.
 # Files owned by UID 0 elsewhere on the filesystem are not recursively removed
 # because they are indistinguishable from legitimate root-owned files.
-DELETE_ROOT_IMPOSTERS="${DELETE_ROOT_IMPOSTERS:-yes}"
+DELETE_ROOT_IMPOSTERS="${DELETE_ROOT_IMPOSTERS:-no}"
 
 # Canonical home configuration for authorized human accounts.
 HOME_ROOT="${HOME_ROOT:-/home}"
@@ -185,12 +186,20 @@ remove_root_imposter() {
         crontab -l -u "$user" 2>/dev/null || true
     } > "$BACKUP_DIR/root-imposter-${user}.txt"
 
-    # Neutralize login first. These commands operate on the account name.
+    # Require explicit confirmation before deleting ANY account, including UID 0.
+    if ! ask_yes_no "Delete UID-0 account '$user'?"; then
+        echo "SKIPPED: $user was NOT deleted."
+        return 0
+    fi
+    if ! ask_yes_no "Confirm permanent deletion of UID-0 account '$user'?"; then
+        echo "CANCELLED: $user was NOT deleted."
+        return 0
+    fi
+    # Lock account only after both confirmations.
     passwd -l -- "$user" >/dev/null 2>&1 || true
     usermod -s /usr/sbin/nologin -- "$user" >/dev/null 2>&1 || true
     chage -E 0 -- "$user" >/dev/null 2>&1 || true
-
-    echo "Deleting UID-0 root imposter automatically: $user"
+    echo "Deleting confirmed UID-0 root imposter: $user"
 
     # Do NOT use userdel -r for UID-0 imposters because a malicious account
     # can point its home at /root or another sensitive path. Delete the
@@ -489,6 +498,13 @@ echo
 echo "A backup will be saved to:"
 echo "  $BACKUP_DIR"
 echo
+
+# Require a temporary password instead of silently assigning a known public default.
+if [[ -z "$DEFAULT_PASSWORD" ]]; then
+    read -r -s -p "Temporary password for authorized accounts other than $MAIN_USER: " DEFAULT_PASSWORD
+    echo
+fi
+[[ ${#DEFAULT_PASSWORD} -ge 8 ]] || die "Temporary password must be at least 8 characters."
 
 ask_yes_no "Continue with user-management changes?" || {
     echo "Cancelled."
@@ -982,7 +998,7 @@ remove_user_login_artifacts() {
     # Remove SSH/authentication material inside the configured home only when
     # that home is a safe path below /home. userdel -r will remove the whole
     # home later, but this makes the intent explicit if userdel cannot finish.
-    if [[ -n "$home" && "$home" == /home/* && "$home" != "/home" && "$home" != "/" ]]; then
+    if [[ -n "$home" && "$home" == "/home/$user" && ! -L "$home" ]]; then
         rm -rf --one-file-system -- "$home/.ssh" "$home/.gnupg" 2>/dev/null || true
         rm -f -- "$home/.Xauthority" "$home/.ICEauthority" "$home/.sudo_as_admin_successful" 2>/dev/null || true
     fi
@@ -1086,9 +1102,19 @@ remove_user_completely() {
     #
     # userdel updates the local account databases rather than editing
     # /etc/passwd, /etc/shadow, /etc/group, or /etc/gshadow by hand.
-    if ! userdel -r -- "$user"; then
-        echo "ERROR: userdel -r failed for $user"
-        return 1
+    # Only let userdel remove a canonical, non-symlinked home directory.
+    # Accounts with unusual homes are deleted without recursive home removal.
+    if [[ "$home" == "/home/$user" && ! -L "$home" ]]; then
+        if ! userdel -r -- "$user"; then
+            echo "ERROR: userdel -r failed for $user (check running processes with ps -u '$user' -f)"
+            return 1
+        fi
+    else
+        echo "WARNING: nonstandard/symlink home '$home'; deleting account only."
+        if ! userdel -- "$user"; then
+            echo "ERROR: userdel failed for $user"
+            return 1
+        fi
     fi
 
     echo "Deleted account record for $user"
@@ -1353,16 +1379,8 @@ echo "========================================"
 # from being skipped while /etc/passwd is being changed.
 mapfile -t HUMAN_USER_RECORDS < <(
     awk -F: -v min="$UID_MIN_VALUE" -v max="$UID_MAX_VALUE" '
-        function interactive(shell) {
-            return shell ~ /(\/bash|\/sh|\/dash|\/zsh|\/rbash|\/ksh)$/
-        }
-
-        $1 != "root" &&
-        $1 != "nobody" &&
-        (
-            (($3 >= min && $3 <= max) && interactive($7)) ||
-            ($6 ~ /^\/home\// && interactive($7))
-        ) {
+        $1 != "root" && $1 != "nobody" &&
+        ((($3 >= min) && ($3 <= max)) || ($6 ~ /^\/home\//)) {
             print $0
         }
     ' /etc/passwd
@@ -1679,7 +1697,7 @@ while IFS=: read -r name _ uid gid gecos home shell; do
     [[ "$name" == "root" || "$name" == "nobody" ]] && continue
 
     if (( uid >= UID_MIN_VALUE && uid <= UID_MAX_VALUE )) || \
-       { [[ "$home" == /home/* ]] && is_interactive_shell "$shell"; }; then
+       [[ "$home" == /home/* ]]; then
 
         if [[ -z "${ALL_AUTHORIZED_SET[$name]+x}" ]]; then
             echo "WARNING: unauthorized human user still present: $name uid=$uid home=$home shell=$shell"
@@ -1787,4 +1805,4 @@ done
 echo
 echo "DONE."
 echo "Backup: $BACKUP_DIR"
-echo "Main user password was not changed: $MAIN_USER"
+echo "Main user password is preserved unless you explicitly approved a re-hash reset: $MAIN_USER"
