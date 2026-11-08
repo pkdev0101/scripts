@@ -21,6 +21,8 @@ umask 077
 #   RequireValidShell on
 #   AllowStoreRestart off
 #   MaxLoginAttempts 10
+#   ShowSymlinks off
+#   mod_copy disabled in modules.conf
 #   AllowEmptyPasswords off
 #   RootLogin off
 #   UseIPv6 off
@@ -209,6 +211,7 @@ set_global_directive("ServerIdent", "off")
 set_global_directive("RequireValidShell", "on")
 set_global_directive("AllowStoreRestart", "off")
 set_global_directive("MaxLoginAttempts", "10")
+set_global_directive("ShowSymlinks", "off")
 set_global_directive("AllowEmptyPasswords", "off")
 set_global_directive("RootLogin", "off")
 set_global_directive("UseIPv6", "off")
@@ -222,6 +225,40 @@ set_global_directive("CreateHome", "on 550 dirmode 755 skel /etc/skel")
 
 path.write_text("".join(lines))
 PY
+
+# ============================================================
+# DISABLE mod_copy WITHOUT REMOVING OTHER MODULES
+# ============================================================
+
+echo
+echo "[*] Disabling mod_copy in /etc/proftpd/modules.conf ..."
+
+MODULES_CONF="/etc/proftpd/modules.conf"
+if [[ -f "$MODULES_CONF" ]]; then
+    python3 - "$MODULES_CONF" <<'PYMOD'
+from pathlib import Path
+import re
+import sys
+
+p = Path(sys.argv[1])
+lines = p.read_text().splitlines(keepends=True)
+updated = []
+for line in lines:
+    if re.match(r'^\s*LoadModule\s+mod_copy\.c(?:\s*(?:#.*)?)?$', line, re.I):
+        updated.append('# SECURITY: disabled mod_copy: ' + line.lstrip())
+    else:
+        updated.append(line)
+p.write_text(''.join(updated))
+PYMOD
+else
+    echo "[i] No modules.conf found; check other included configuration files for mod_copy."
+fi
+
+# Reject any remaining active mod_copy loading directive in the configuration tree.
+if grep -RniE '^[[:space:]]*LoadModule[[:space:]]+mod_copy\.c([[:space:]]|$)' "$PROFTPD_DIR" --include='*.conf'; then
+    echo "[!] An active mod_copy LoadModule directive remains; restoring backup."
+    restore_backup
+fi
 
 # ============================================================
 # ANONYMOUS WRITE PROTECTION
@@ -558,7 +595,7 @@ echo "=========================================================="
     echo
     echo "---- Main config directives ----"
     grep -nEi \
-        '^[[:space:]]*(ServerIdent|RequireValidShell|AllowStoreRestart|MaxLoginAttempts|AllowEmptyPasswords|RootLogin|UseIPv6|DefaultRoot|CreateHome|TLSStapling)[[:space:]]+' \
+        '^[[:space:]]*(ServerIdent|RequireValidShell|AllowStoreRestart|MaxLoginAttempts|ShowSymlinks|AllowEmptyPasswords|RootLogin|UseIPv6|DefaultRoot|CreateHome|TLSStapling)[[:space:]]+' \
         "$CONFIG" || true
 
     echo
@@ -628,10 +665,22 @@ check_directive "ServerIdent" "off"
 check_directive "RequireValidShell" "on"
 check_directive "AllowStoreRestart" "off"
 check_directive "MaxLoginAttempts" "10"
+check_directive "ShowSymlinks" "off"
 check_directive "AllowEmptyPasswords" "off"
 check_directive "RootLogin" "off"
 check_directive "UseIPv6" "off"
 check_directive "DefaultRoot" "~"
+
+if grep -RqiE '^[[:space:]]*LoadModule[[:space:]]+mod_copy\.c([[:space:]]|$)' "$PROFTPD_DIR" --include='*.conf'; then
+    echo "FAIL: mod_copy is still configured to load"
+else
+    echo "PASS: no active mod_copy LoadModule directive found"
+fi
+
+if proftpd -l 2>/dev/null | grep -qi 'mod_copy.c'; then
+    echo "REVIEW: mod_copy appears in compiled-in modules; commenting LoadModule may not disable a static module"
+fi
+
 
 if (( TLS_STAPLING_ENABLED )); then
     check_directive "TLSStapling" "on"
