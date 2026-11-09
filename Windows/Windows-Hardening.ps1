@@ -786,3 +786,18 @@ reg add "HKLM\SOFTWARE\Microsoft\Ole\AppCompat" /v RequireIntegrityActivationAut
 reg add "HKLM\SOFTWARE\Microsoft\WBEM\CIMOM" /v AllowAnonymousCallback /t REG_DWORD /d 0 /f
 
 Write-Host "Additional hardening baseline applied. A reboot is recommended for boot/VBS/Credential Guard/IPv6 changes." -ForegroundColor Green
+
+# ============================================================
+# DEFENDER EXCLUSIONS - HIDE FROM LOCAL ADMINISTRATORS
+# Windows Defender policy; effectiveness depends on OS/Defender support.
+# ============================================================
+reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows Defender\Policy Manager" /v HideExclusionsFromLocalAdmins /t REG_DWORD /d 1 /f
+
+# Verification (run separately in an elevated PowerShell session):
+# reg query "HKLM\SOFTWARE\Policies\Microsoft\Windows Defender\Policy Manager" /v HideExclusionsFromLocalAdmins
+# reg query "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" /v EnableVirtualization
+# reg query "HKLM\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient" /v EnableMulticast
+# reg query "HKLM\SOFTWARE\Policies\Microsoft\Windows\EarlyLaunch" /v DriverLoadPolicy
+# reg query "HKLM\SYSTEM\CurrentControlSet\Control\Lsa" /v LimitBlankPasswordUse
+# (Get-MpPreference).AttackSurfaceReductionRules_Ids
+# (Get-MpPreference).AttackSurfaceReductionRules_Actions
