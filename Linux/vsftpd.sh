@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Secure and configure vsftpd on Ubuntu 24.04.
+# Secure and configure vsftpd on Ubuntu/Linux Mint.
 #
 # Explicitly ensures the first TWO screenshot requirements:
 #   1) Local users are enabled:
@@ -30,6 +30,8 @@ CERT_FILE="/etc/ssl/certs/vsftpd.crt"
 KEY_FILE="/etc/ssl/private/vsftpd.key"
 FTP_ROOT="/srv/ftp"
 FTPUSERS_FILE="/etc/ftpusers"
+ALLOWLIST_FILE="/etc/vsftpd.user_list"
+AUTHORIZED_FTP_USERS=(karadec oz)
 PASV_MIN_PORT="64000"
 PASV_MAX_PORT="65535"
 UFW_PROFILE="/etc/ufw/applications.d/vsftpd"
@@ -177,8 +179,8 @@ rsa_cert_file=${CERT_FILE}
 rsa_private_key_file=${KEY_FILE}
 
 userlist_enable=YES
-userlist_deny=YES
-userlist_file=${FTPUSERS_FILE}
+userlist_deny=NO
+userlist_file=${ALLOWLIST_FILE}
 
 max_login_fails=3
 idle_session_timeout=300
@@ -222,6 +224,36 @@ done
 
 chown root:root "$FTPUSERS_FILE"
 chmod 644 "$FTPUSERS_FILE"
+
+# Configure a dedicated allow-list without replacing the system deny-list.
+# The PAM stack may consult /etc/ftpusers separately, so ensure the two
+# specifically authorized FTP accounts are not denied there.
+echo "Configuring authorized FTP user allow-list"
+if [[ -e "$ALLOWLIST_FILE" ]]; then
+    cp -a -- "$ALLOWLIST_FILE" "/root/vsftpd.user_list.backup.${TIMESTAMP}"
+fi
+cp -a -- "$FTPUSERS_FILE" "/root/ftpusers.backup.${TIMESTAMP}"
+
+for acct in "${AUTHORIZED_FTP_USERS[@]}"; do
+    if ! getent passwd "$acct" >/dev/null; then
+        echo "ERROR: Authorized FTP account does not exist: $acct" >&2
+        exit 1
+    fi
+done
+
+# Write exactly the approved FTP users to a new temporary file, then install.
+allowlist_tmp="$(mktemp)"
+printf '%s\n' "${AUTHORIZED_FTP_USERS[@]}" > "$allowlist_tmp"
+install -o root -g root -m 600 "$allowlist_tmp" "$ALLOWLIST_FILE"
+rm -f "$allowlist_tmp"
+
+# Remove approved FTP users from /etc/ftpusers, leaving all other entries intact.
+for acct in "${AUTHORIZED_FTP_USERS[@]}"; do
+    sed -i "/^${acct}$/d" "$FTPUSERS_FILE"
+done
+chown root:root "$FTPUSERS_FILE"
+chmod 644 "$FTPUSERS_FILE"
+
 
 echo
 echo "================================"
@@ -295,7 +327,8 @@ VSFTPD_BIN="$(command -v vsftpd || echo /usr/sbin/vsftpd)"
         "$CONFIG|wa|vsftpd_config" \
         "$KEY_FILE|wa|vsftpd_tls" \
         "$CERT_FILE|wa|vsftpd_tls" \
-        "$FTPUSERS_FILE|wa|vsftpd_userlist" \
+        "$FTPUSERS_FILE|wa|vsftpd_denylist" \
+        "$ALLOWLIST_FILE|wa|vsftpd_allowlist" \
         "/etc/pam.d/vsftpd|wa|vsftpd_pam" \
         "$UFW_PROFILE|wa|vsftpd_firewall" \
         "/var/log/vsftpd.log|wa|vsftpd_logs" \
@@ -367,6 +400,9 @@ REQUIRED_SETTINGS=(
     "ssl_tlsv1=NO"
     "force_local_logins_ssl=YES"
     "force_local_data_ssl=YES"
+    "userlist_enable=YES"
+    "userlist_deny=NO"
+    "userlist_file=${ALLOWLIST_FILE}"
     "max_login_fails=3"
 )
 
@@ -405,6 +441,17 @@ else
     exit 1
 fi
 
+if [[ "$(cat "$ALLOWLIST_FILE")" != $'karadec\noz' ]]; then
+    echo "FAIL: FTP allow-list does not contain exactly karadec and oz."
+    exit 1
+fi
+for acct in "${AUTHORIZED_FTP_USERS[@]}"; do
+    if grep -Fxq "$acct" "$FTPUSERS_FILE"; then
+        echo "FAIL: Authorized FTP user $acct is still blocked by /etc/ftpusers."
+        exit 1
+    fi
+done
+echo "PASS: FTP allow-list contains only karadec and oz."
 echo "INFO: special upload-group configuration was intentionally not added."
 
 echo
@@ -432,7 +479,9 @@ stat -c '%A %a %U:%G %n' "$CONFIG" "$CERT_FILE" "$KEY_FILE"
 
 echo
 echo "Required screenshot settings:"
-grep -E '^(local_enable|chroot_local_user)=' "$CONFIG" || true
+grep -E '^(local_enable|chroot_local_user|userlist_enable|userlist_deny|userlist_file)=' "$CONFIG" || true
+echo "FTP allow-list:"
+cat "$ALLOWLIST_FILE"
 
 echo
 echo "Recent vsftpd log entries:"
