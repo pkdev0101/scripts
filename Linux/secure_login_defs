@@ -346,8 +346,6 @@ ENCRYPT_METHOD YESCRYPT
 # not have a home directory.  Such accounts may have this string as
 # their home directory in /etc/passwd to avoid a spurious warning.
 #
-NONEXISTENT	/nonexistent
-
 #
 # Allow newuidmap and newgidmap when running under an alternative
 # primary group.
