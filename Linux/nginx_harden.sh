@@ -7,6 +7,7 @@
 #   - Ubuntu 24.04 LTS
 #   - Linux Mint 21.x
 #   - Linux Mint 22.x
+#   - Debian 11 / 12 / 13
 #
 # Designed as the Nginx counterpart to an Apache hardening script.
 #
@@ -38,7 +39,7 @@ NGINX_DIR="/etc/nginx"
 MAIN_CONF="/etc/nginx/nginx.conf"
 GLOBAL_HARDEN_CONF="/etc/nginx/conf.d/zz-security-hardening.conf"
 SERVER_HARDEN_SNIPPET="/etc/nginx/snippets/zz-security-hardening-server.conf"
-BACKUP_DIR="/root/nginx-backup-$(date +%Y%m%d-%H%M%S)"
+BACKUP_DIR="$(mktemp -d /root/nginx-backup-XXXXXXXX)"
 ENABLE_MODSECURITY="${ENABLE_MODSECURITY:-0}"
 
 section() {
@@ -68,7 +69,9 @@ restore_backup() {
         cp -a "$BACKUP_DIR/nginx" "$NGINX_DIR"
 
         if nginx -t >/dev/null 2>&1; then
-            systemctl restart nginx 2>/dev/null || true
+            if systemctl is-active --quiet nginx; then
+                systemctl reload nginx 2>/dev/null || true
+            fi
             success "Original Nginx configuration restored."
         else
             error "Backup was restored, but nginx -t still reports an error."
@@ -111,10 +114,17 @@ case "${ID:-}" in
                 ;;
         esac
         ;;
+    debian)
+        case "${VERSION_ID:-}" in
+            11|12|13)
+                SUPPORTED=1
+                ;;
+        esac
+        ;;
 esac
 
 [[ "$SUPPORTED" -eq 1 ]] || \
-    die "Supported targets are Ubuntu 22.04/24.04 and Linux Mint 21.x/22.x."
+    die "Supported targets are Debian 11/12/13, Ubuntu 22.04/24.04 and Linux Mint 21.x/22.x."
 
 success "Detected OS: ${PRETTY_NAME:-unknown}"
 
@@ -156,7 +166,7 @@ mkdir -p /etc/nginx/conf.d /etc/nginx/snippets
 cat > "$GLOBAL_HARDEN_CONF" <<'EOF'
 # Managed by nginx_harden_fixed.sh
 #
-# This file is loaded in the http{} context by the standard Ubuntu/Mint
+# This file is loaded in the http{} context by the standard Debian/Ubuntu/Mint
 # /etc/nginx/nginx.conf.
 
 # Hide Nginx version information in generated error pages and Server headers.
@@ -199,7 +209,7 @@ ssl_ciphers "ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECD
 EOF
 
 # Defensive cleanup: these directives are commonly already present in the
-# Ubuntu/Mint nginx.conf http{} block. They must never remain in this managed
+# Debian/Ubuntu/Mint nginx.conf http{} block. They must never remain in this managed
 # conf.d file because duplicate http-context definitions can make nginx -t fail.
 sed -i -E \
     '/^[[:space:]]*ssl_protocols[[:space:]]+/Id;
@@ -233,7 +243,7 @@ fi
 
 section "HARDENING MAIN NGINX TLS SETTINGS"
 
-# Ubuntu/Mint normally define ssl_protocols and ssl_prefer_server_ciphers
+# Debian/Ubuntu/Mint normally define ssl_protocols and ssl_prefer_server_ciphers
 # directly in the http{} block of /etc/nginx/nginx.conf. Defining them again
 # from conf.d can produce duplicate-directive failures, so update them in place.
 set_nginx_main_directive() {
@@ -504,7 +514,7 @@ if [[ "$ENABLE_MODSECURITY" == "1" ]]; then
 
     export DEBIAN_FRONTEND=noninteractive
 
-    if apt-cache show libnginx-mod-http-modsecurity >/dev/null 2>&1; then
+    if command -v apt-cache >/dev/null 2>&1 && apt-cache show libnginx-mod-http-modsecurity >/dev/null 2>&1; then
         apt-get update -qq
 
         if apt-get install -y libnginx-mod-http-modsecurity modsecurity-crs; then
@@ -726,12 +736,15 @@ success "Nginx configuration test passed."
 # RESTART NGINX
 # ==============================================================================
 
-section "RESTARTING NGINX"
+section "RELOADING NGINX"
 
-if systemctl restart nginx; then
-    success "Nginx restarted successfully."
+if ! systemctl is-active --quiet nginx; then
+    warn "Nginx is not currently running. Configuration validated; leaving service stopped."
+    info "Start it later with: sudo systemctl start nginx"
+elif systemctl reload nginx; then
+    success "Nginx reloaded successfully."
 else
-    error "Nginx restart failed."
+    error "Nginx reload failed."
 
     echo
     error "Recent service messages:"
@@ -740,12 +753,11 @@ else
     restore_backup
 fi
 
-if ! systemctl is-active --quiet nginx; then
-    error "Nginx is not active after restart."
-    restore_backup
+if systemctl is-active --quiet nginx; then
+    success "Nginx is active."
+else
+    info "Nginx remains stopped; no service was started automatically."
 fi
-
-success "Nginx is active."
 
 # ==============================================================================
 # CREATE SECURITY CHECK HELPER
