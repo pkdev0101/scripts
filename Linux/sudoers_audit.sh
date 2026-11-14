@@ -1,131 +1,81 @@
-            # NOEXEC is restrictive, so do not flag it.
-            :
-        fi
+#!/usr/bin/env bash
+# Read-only cron and sudoers security audit for Debian-family Linux.
+set -uo pipefail
+export LC_ALL=C
 
-        if grep -Eqi '(^|[,:[:space:]])SETENV([,:[:space:]]|$)' <<< "$line"; then
-            warn "$file:$line_no uses SETENV:"
-            echo "    $raw"
-        fi
-
-        if grep -Eqi '(^|[,:[:space:]])!authenticate([,:[:space:]]|$)' <<< "$line"; then
-            issue "$file:$line_no disables authentication:"
-            echo "    $raw"
-        fi
-
-        # Common dangerous Defaults.
-        if grep -Eqi '^[[:space:]]*Defaults.*(env_keep.*(LD_PRELOAD|LD_LIBRARY_PATH)|!use_pty)' <<< "$line"; then
-            issue "$file:$line_no contains a dangerous Defaults setting:"
-            echo "    $raw"
-        fi
-
-        # Broad ALL command grants. Avoid matching Defaults/Alias declarations.
-        if ! grep -Eqi '^(Defaults|User_Alias|Runas_Alias|Host_Alias|Cmnd_Alias)[[:space:]]' <<< "$line"; then
-            if grep -Eq '=[[:space:]]*(\([^)]*\)[[:space:]]*)?([A-Z]+:[[:space:]]*)?ALL([[:space:]]*$|[[:space:]]*,)' <<< "$line"; then
-                warn "$file:$line_no appears to grant ALL commands:"
-                echo "    $raw"
-            fi
-        fi
-
-        # Wildcards in command specifications can be dangerous depending on command parsing.
-        if [[ "$line" == *"="* ]] && grep -Eq '(^|[[:space:],])(/[^[:space:],]*[\*\?\[][^[:space:],]*)' <<< "$line"; then
-            warn "$file:$line_no contains a wildcard in a command specification:"
-            echo "    $raw"
-        fi
-
-        # Relative commands after '=' should be reviewed.
-        if [[ "$line" == *"="* ]] && grep -Eq '=[^#]*([[:space:],]|^)(bash|sh|dash|zsh|python|python3|perl|ruby|node|vi|vim|nano|less|more)([[:space:],]|$)' <<< "$line"; then
-            warn "$file:$line_no may allow an interpreter/editor/pager with elevated privileges:"
-            echo "    $raw"
-        fi
-
-    done < "$file"
+if (( EUID != 0 )); then echo 'Run: sudo bash audit_cron_sudoers.sh'; exit 1; fi
+findings=0
+warn() { printf '\n[REVIEW] %s\n' "$1"; findings=$((findings+1)); }
+section() { printf '\n========== %s ==========\n' "$1"; }
+scan_cron_file() {
+  local f="$1" line n=0
+  [[ -f "$f" ]] || return
+  echo "--- $f"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    n=$((n+1))
+    [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
+    if [[ "$line" =~ (curl|wget)[[:space:]].*(\|[[:space:]]*(sh|bash)|-O[[:space:]]*/tmp/|-o[[:space:]]*/tmp/) ]] ||
+       [[ "$line" =~ (bash[[:space:]]+-c|sh[[:space:]]+-c).*(/dev/tcp|nc[[:space:]]|ncat[[:space:]]) ]] ||
+       [[ "$line" =~ (nc|ncat|socat)[[:space:]].*(-e[[:space:]]|EXEC:) ]] ||
+       [[ "$line" =~ (chmod[[:space:]]+([0-7]*7[0-7][0-7]|[augo+]*\+s)|chown[[:space:]]+).*/etc/(passwd|shadow|sudoers|group|gshadow) ]] ||
+       [[ "$line" =~ (/tmp/|/var/tmp/|/dev/shm/|/\.cache/|base64[[:space:]]+(-d|--decode)|/dev/tcp/) ]]; then
+      warn "Cron $f:$n: $line"
+    fi
+  done < "$f"
 }
-
-header "Sudoers include directory"
-
-if [[ -d "$SUDOERS_D" ]]; then
-    d_owner="$(stat -c '%U' "$SUDOERS_D" 2>/dev/null || echo '?')"
-    d_mode="$(stat -c '%a' "$SUDOERS_D" 2>/dev/null || echo '?')"
-    echo "$SUDOERS_D owner=$d_owner mode=$d_mode"
-
-    if [[ "$d_owner" != "root" ]]; then
-        issue "$SUDOERS_D is not owned by root."
+section 'SYSTEM CRON FILES'
+scan_cron_file /etc/crontab
+if [[ -d /etc/cron.d ]]; then
+  while IFS= read -r -d '' f; do scan_cron_file "$f"; done < <(find /etc/cron.d -maxdepth 1 -type f -print0 2>/dev/null)
+fi
+for dir in /etc/cron.hourly /etc/cron.daily /etc/cron.weekly /etc/cron.monthly; do
+  [[ -d "$dir" ]] || continue
+  while IFS= read -r -d '' f; do
+    [[ -f "$f" ]] || continue
+    echo "--- scheduled script: $f"
+    scan_cron_file "$f"
+    if [[ -w "$f" && ! -O "$f" ]]; then warn "Scheduled script writable by current user: $f"; fi
+  done < <(find "$dir" -maxdepth 1 -type f -print0 2>/dev/null)
+done
+section 'USER CRONTABS'
+while IFS=: read -r user _; do
+  [[ -n "$user" ]] || continue
+  output=$(crontab -u "$user" -l 2>/dev/null) || continue
+  [[ -n "$output" ]] || continue
+  echo "--- $user"
+  printf '%s\n' "$output"
+  while IFS= read -r line; do
+    [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
+    if [[ "$line" =~ (/tmp/|/var/tmp/|/dev/shm/|/dev/tcp/|base64[[:space:]]+(-d|--decode)|curl.*\|.*(sh|bash)|wget.*\|.*(sh|bash)|nc[[:space:]].*-e) ]]; then
+      warn "User $user cron: $line"
     fi
-
-    if is_writable_by_nonroot "$SUDOERS_D"; then
-        issue "$SUDOERS_D is writable by a non-root owner/group/other."
-    else
-        good "$SUDOERS_D is not writable by non-root users."
-    fi
+  done <<< "$output"
+done < /etc/passwd
+section 'SUDOERS VALIDATION'
+if command -v visudo >/dev/null 2>&1; then
+  visudo -c 2>&1 || warn 'Sudoers syntax validation failed'
 else
-    warn "$SUDOERS_D does not exist."
+  warn 'visudo not installed; cannot validate sudoers syntax'
 fi
-
-header "Global sudoers validation"
-
-if [[ -f "$SUDOERS" ]]; then
-    if command -v visudo >/dev/null 2>&1; then
-        if visudo -c >/dev/null 2>&1; then
-            good "Entire sudoers configuration passes visudo -c."
-        else
-            issue "Entire sudoers configuration FAILED visudo -c."
-            visudo -c 2>&1 | sed 's/^/    /'
-        fi
+section 'SUDOERS CONTENT REVIEW'
+while IFS= read -r -d '' f; do
+  echo "--- $f"
+  stat -c '%a %U:%G %n' "$f" 2>/dev/null || true
+  perms=$(stat -c '%a' "$f" 2>/dev/null || echo 0)
+  mode=$((8#$perms))
+  if (( (mode & 0022) != 0 )); then warn "Group/other writable sudoers file: $f"; fi
+  owner=$(stat -c '%U' "$f" 2>/dev/null || echo unknown)
+  [[ "$owner" == root ]] || warn "Sudoers file not owned by root: $f"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
+    if [[ "$line" =~ NOPASSWD:|!authenticate|SETENV:|!requiretty ]] ||
+       [[ "$line" =~ ALL[[:space:]]*=[[:space:]]*\(ALL(:ALL)?\)[[:space:]]*(NOPASSWD:[[:space:]]*)?ALL ]]; then
+      warn "Review sudoers $f: $line"
     fi
-
-    scan_file "$SUDOERS"
-else
-    issue "$SUDOERS does not exist."
-fi
-
-header "Files in /etc/sudoers.d"
-
-if [[ -d "$SUDOERS_D" ]]; then
-    found=0
-
-    while IFS= read -r -d '' file; do
-        found=1
-
-        # Files containing a dot or ending in ~ are normally ignored by
-        # @includedir /etc/sudoers.d. Still list them because they may contain
-        # stale/suspicious sudo rules.
-        base="$(basename "$file")"
-
-        if [[ "$base" == *.* || "$base" == *"~" ]]; then
-            warn "$file may be ignored by sudo's @includedir naming rules; reviewing anyway."
-        fi
-
-        scan_file "$file"
-    done < <(find "$SUDOERS_D" -maxdepth 1 -type f -print0 | sort -z)
-
-    if (( found == 0 )); then
-        good "No regular files found in $SUDOERS_D."
-    fi
-fi
-
-header "Writable paths under /etc/sudoers.d"
-
-if [[ -d "$SUDOERS_D" ]]; then
-    while IFS= read -r -d '' path; do
-        if is_writable_by_nonroot "$path"; then
-            issue "$path is writable by a non-root owner/group/other."
-        fi
-    done < <(find "$SUDOERS_D" -maxdepth 1 \( -type f -o -type d \) -print0)
-fi
-
-header "Summary"
-echo "Insecure findings: $issues"
-echo "Review warnings:   $warnings"
-
-if (( issues > 0 )); then
-    echo
-    echo "One or more clearly risky sudoers conditions were found."
-    exit 1
-elif (( warnings > 0 )); then
-    echo
-    echo "No definite permission/syntax failure was found, but review the warnings."
-    exit 0
-else
-    good "No checked sudoers issues found."
-    exit 0
-fi
+  done < "$f"
+done < <( { [[ -f /etc/sudoers ]] && printf '%s\0' /etc/sudoers; [[ -d /etc/sudoers.d ]] && find /etc/sudoers.d -maxdepth 1 -type f -print0; } 2>/dev/null)
+section 'SUDO GROUP MEMBERS'
+getent group sudo admin wheel 2>/dev/null || true
+section 'RESULT'
+echo "Potential findings: $findings (heuristic; investigate before changing anything)"
+echo 'Read-only audit complete.'
