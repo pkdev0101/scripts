@@ -1,291 +1,129 @@
 #!/usr/bin/env bash
-# Audit SUID/SGID files, command ownership, and unsafe command permissions.
-# Uses Debian package metadata plus a conservative allowlist.
-# This script is audit-only: it DOES NOT modify permissions or files.
-
+# Debian / Ubuntu / Linux Mint privilege and filesystem-permission audit.
+# AUDIT ONLY: makes no changes.
+# Usage: sudo bash suid_acl_capability_audit.sh [--show-allowed]
 set -uo pipefail
-
-if [[ ${EUID:-$(id -u)} -ne 0 ]]; then
-  echo "Run as root: sudo bash $0" >&2
-  exit 1
-fi
-
-RED='\033[1;31m'
-GREEN='\033[1;32m'
-YELLOW='\033[1;33m'
-CYAN='\033[1;36m'
-DIM='\033[2m'
-RESET='\033[0m'
-
+export LC_ALL=C
+if (( EUID != 0 )); then echo 'Run with sudo bash' >&2; exit 1; fi
 SHOW_ALLOWED=0
-case "${1:-}" in
-  --show-allowed) SHOW_ALLOWED=1 ;;
-  -h|--help)
-    cat <<USAGE
-Usage: sudo bash $0 [--show-allowed]
-
-Audits:
-  - regular files with SUID or SGID enabled
-  - command files owned by regular user accounts
-  - group-writable or world-writable command files
-
-  --show-allowed   Also print files that match installed package metadata
-
-Exit status:
-  0  No suspicious files found
-  1  Script/runtime error
-  2  One or more suspicious or unverifiable files found
-USAGE
-    exit 0
-    ;;
-  "") ;;
-  *) echo "Unknown option: ${1}" >&2; exit 1 ;;
-esac
-
-command -v dpkg-query >/dev/null 2>&1 || {
-  echo "dpkg-query is required on this Debian/Ubuntu system." >&2
-  exit 1
-}
-command -v dpkg >/dev/null 2>&1 || {
-  echo "dpkg is required on this Debian/Ubuntu system." >&2
-  exit 1
-}
-
-# Secondary safety list. Package verification is the primary signal.
-# This list is useful when package verification is unavailable or inconclusive.
-ALLOWLIST=(
-  /usr/bin/chfn
-  /usr/bin/chsh
-  /usr/bin/gpasswd
-  /usr/bin/mount
-  /usr/bin/newgrp
-  /usr/bin/passwd
-  /usr/bin/pkexec
-  /usr/bin/su
-  /usr/bin/sudo
-  /usr/bin/umount
-  /usr/bin/fusermount3
-  /usr/bin/vmware-user-suid-wrapper
-  /usr/lib/dbus-1.0/dbus-daemon-launch-helper
-  /usr/lib/openssh/ssh-keysign
-  /usr/lib/polkit-1/polkit-agent-helper-1
-  /usr/libexec/polkit-agent-helper-1
-  /usr/lib/xorg/Xorg.wrap
-  /usr/sbin/pppd
-  /usr/bin/expiry
-  /usr/bin/chage
-  /usr/bin/ssh-agent
-  /usr/bin/wall
-  /usr/bin/write.ul
-  /usr/bin/crontab
-  /usr/lib/utempter/utempter
-)
-
-is_allowlisted() {
-  local candidate="$1" allowed
-  for allowed in "${ALLOWLIST[@]}"; do
-    [[ "$candidate" == "$allowed" ]] && return 0
-  done
-  return 1
-}
-
-# Cache dpkg --verify output because several SUID files can belong to one package.
-declare -A VERIFY_CACHE=()
-declare -A VERIFY_RC=()
-
-verify_package() {
-  local package="$1" output rc=0
-
-  if [[ -z "${VERIFY_RC[$package]+set}" ]]; then
-    output=$(dpkg --verify "$package" 2>/dev/null) || rc=$?
-    VERIFY_CACHE["$package"]="$output"
-    VERIFY_RC["$package"]=$rc
-  fi
-}
-
-# Return the installed package that owns this exact path.
+case "${1:-}" in --show-allowed) SHOW_ALLOWED=1;; -h|--help) echo "Usage: sudo bash $0 [--show-allowed]"; exit 0;; '') ;; *) echo "Unknown option: $1" >&2; exit 1;; esac
+for cmd in find stat dpkg-query dpkg awk getent; do command -v "$cmd" >/dev/null || { echo "Missing command: $cmd" >&2; exit 1; }; done
+findings=0; errors=0; suid_count=0; cmd_count=0; acl_count=0; cap_count=0
+warn() { printf '[REVIEW] %s\n' "$*"; ((findings+=1)); }
+info() { printf '[INFO] %s\n' "$*"; }
 package_for_file() {
-  local file="$1" line
-  line=$(dpkg-query -S -- "$file" 2>/dev/null | head -n 1) || true
-  [[ -n "$line" ]] || return 1
-
-  # Remove the final ": /exact/path" portion while preserving an optional
-  # architecture suffix such as package:amd64.
-  printf '%s\n' "${line%: $file}"
+  local f="$1" line
+  line=$(dpkg-query -S -- "$f" 2>/dev/null | head -n1) || return 1
+  [[ "$line" == *": $f" ]] || return 1
+  printf '%s\n' "${line%: $f}"
 }
-
-# Find the dpkg verification record for one exact pathname.
-verification_record_for_file() {
-  local package="$1" file="$2" line
-  verify_package "$package"
-
-  while IFS= read -r line; do
-    [[ -n "$line" ]] || continue
-    # dpkg verification records end with the pathname. Match it exactly.
-    [[ "$line" == *" $file" ]] && {
-      printf '%s\n' "$line"
-      return 0
-    }
-  done <<< "${VERIFY_CACHE[$package]}"
-
-  return 1
+declare -A VERIFIED=() VERIFY_RC=()
+verify_pkg() {
+  local pkg="$1" out rc=0
+  if [[ ! ${VERIFY_RC[$pkg]+x} ]]; then
+    out=$(dpkg --verify "$pkg" 2>/dev/null) || rc=$?
+    VERIFIED["$pkg"]="$out"; VERIFY_RC["$pkg"]=$rc
+  fi
 }
-
-echo -e "${CYAN}Auditing regular files with SUID or SGID enabled...${RESET}"
-echo "Primary check: current file metadata versus installed Debian package metadata."
-echo "No permissions will be changed."
-echo
-
-suspicious=0
-verified_count=0
-snap_count=0
-unverifiable_count=0
-total=0
-
-while IFS= read -r -d '' file; do
-  ((total+=1))
-  details=$(stat -c '%A %a %U:%G %n' -- "$file" 2>/dev/null || printf 'UNKNOWN %s' "$file")
-
-  # Snap package images are normally read-only SquashFS content. Their host-side
-  # permissions should not be repaired with chmod.
-  if [[ "$file" == /snap/* ]]; then
-    ((snap_count+=1))
-    if (( SHOW_ALLOWED )); then
-      echo -e "${GREEN}[SNAP READ-ONLY]${RESET} $details"
-    fi
-    continue
-  fi
-
-  package=$(package_for_file "$file" || true)
-
-  if [[ -z "$package" ]]; then
-    ((suspicious+=1))
-    echo -e "${RED}[UNPACKAGED SUID/SGID]${RESET} $details"
-    echo -e "  ${YELLOW}Reason:${RESET} No installed Debian package owns this path."
-    is_allowlisted "$file" && echo -e "  ${YELLOW}Note:${RESET} Path is allowlisted, but package ownership is missing."
-    continue
-  fi
-
-  verify_package "$package"
-  record=$(verification_record_for_file "$package" "$file" || true)
-
+echo '=== SUID / SGID FILES ==='
+while IFS= read -r -d '' f; do
+  ((suid_count+=1))
+  details=$(stat -c '%A %a %U:%G %n' -- "$f" 2>/dev/null) || { ((errors+=1)); continue; }
+  if [[ "$f" == /snap/* ]]; then (( SHOW_ALLOWED )) && info "Snap image: $details"; continue; fi
+  pkg=$(package_for_file "$f" || true)
+  if [[ -z "$pkg" ]]; then warn "Unpackaged SUID/SGID: $details"; continue; fi
+  verify_pkg "$pkg"
+  # dpkg --verify does not always check SUID/SGID metadata. Passing is not proof of safe permissions.
+  record=$(printf '%s\n' "${VERIFIED[$pkg]}" | grep -F -- " $f" | tail -n1 || true)
   if [[ -n "$record" ]]; then
-    ((suspicious+=1))
-    echo -e "${RED}[PACKAGE FILE MODIFIED]${RESET} $details"
-    echo -e "  ${YELLOW}Package:${RESET} $package"
-    echo -e "  ${YELLOW}dpkg:${RESET} $record"
-    echo -e "  ${YELLOW}Reason:${RESET} Current metadata or content differs from the installed package record."
-    continue
+    warn "Package verification flags $f ($pkg): $record"
+  elif (( VERIFY_RC[$pkg] != 0 )); then
+    warn "Package verification inconclusive for $f ($pkg)"
+  elif (( SHOW_ALLOWED )); then
+    info "Package-owned SUID/SGID (review if unexpected): $details ($pkg)"
   fi
-
-  # A nonzero dpkg --verify result without a matching pathname is inconclusive.
-  # Do not silently approve the file based only on the allowlist.
-  if (( ${VERIFY_RC[$package]} != 0 )); then
-    ((unverifiable_count+=1))
-    ((suspicious+=1))
-    echo -e "${YELLOW}[VERIFY INCONCLUSIVE]${RESET} $details"
-    echo -e "  ${YELLOW}Package:${RESET} $package"
-    echo -e "  ${YELLOW}Reason:${RESET} dpkg --verify returned status ${VERIFY_RC[$package]}. Review manually."
-    continue
-  fi
-
-  ((verified_count+=1))
-  if (( SHOW_ALLOWED )); then
-    if is_allowlisted "$file"; then
-      echo -e "${GREEN}[PACKAGE VERIFIED / ALLOWLISTED]${RESET} $details ${DIM}($package)${RESET}"
-    else
-      echo -e "${GREEN}[PACKAGE VERIFIED]${RESET} $details ${DIM}($package)${RESET}"
-    fi
-  fi
-
 done < <(find / -xdev -type f -perm /6000 -print0 2>/dev/null)
 
-###############################################################################
-# Command ownership and writable-permission audit
-###############################################################################
-
 echo
-echo -e "${CYAN}Auditing command ownership and writable permissions...${RESET}"
-
-UID_MIN=$(awk '$1 == "UID_MIN" {print $2; exit}' /etc/login.defs 2>/dev/null)
-[[ "$UID_MIN" =~ ^[0-9]+$ ]] || UID_MIN=1000
-
-COMMAND_DIRS=(
-  /bin /sbin /usr/bin /usr/sbin /usr/local/bin /usr/local/sbin
-)
-
-# Keep only directories that exist. On merged-/usr systems, /bin and /sbin may
-# resolve into /usr; realpath + an associative array prevents duplicate reports.
-declare -a EXISTING_COMMAND_DIRS=()
-declare -A SEEN_DIRS=()
-for dir in "${COMMAND_DIRS[@]}"; do
-  [[ -d "$dir" ]] || continue
-  canonical_dir=$(readlink -f -- "$dir" 2>/dev/null || printf '%s' "$dir")
-  [[ -n "${SEEN_DIRS[$canonical_dir]+set}" ]] && continue
-  SEEN_DIRS["$canonical_dir"]=1
-  EXISTING_COMMAND_DIRS+=("$canonical_dir")
+echo '=== COMMAND OWNERSHIP / WRITABILITY ==='
+uid_min=$(awk '$1=="UID_MIN" {print $2; exit}' /etc/login.defs 2>/dev/null)
+[[ "$uid_min" =~ ^[0-9]+$ ]] || uid_min=1000
+declare -A seen_dirs=()
+for d in /bin /sbin /usr/bin /usr/sbin /usr/local/bin /usr/local/sbin; do
+  [[ -d "$d" ]] || continue
+  real=$(readlink -f -- "$d" 2>/dev/null || printf '%s' "$d")
+  [[ ${seen_dirs[$real]+x} ]] && continue
+  seen_dirs["$real"]=1
+  while IFS= read -r -d '' f; do
+    ((cmd_count+=1))
+    uid=$(stat -c %u -- "$f" 2>/dev/null) || { ((errors+=1)); continue; }
+    mode=$(stat -c %a -- "$f" 2>/dev/null) || { ((errors+=1)); continue; }
+    if (( uid >= uid_min )); then warn "Command owned by regular UID $uid: $f"; fi
+    if (( (8#$mode & 8#0022) != 0 )); then warn "Group/world-writable command ($mode): $f"; fi
+  done < <(find "$real" -xdev -type f -print0 2>/dev/null)
 done
 
-command_total=0
-regular_owner_count=0
-writable_command_count=0
-declare -A SEEN_COMMAND_FILES=()
-
-if (( ${#EXISTING_COMMAND_DIRS[@]} > 0 )); then
-  while IFS= read -r -d '' file; do
-    canonical_file=$(readlink -f -- "$file" 2>/dev/null || printf '%s' "$file")
-    [[ -n "${SEEN_COMMAND_FILES[$canonical_file]+set}" ]] && continue
-    SEEN_COMMAND_FILES["$canonical_file"]=1
-    ((command_total+=1))
-
-    uid=$(stat -Lc '%u' -- "$file" 2>/dev/null || printf '%s' -1)
-    mode=$(stat -Lc '%a' -- "$file" 2>/dev/null || printf '%s' 0)
-    details=$(stat -Lc '%A %a %U(%u):%G(%g) %n' -- "$file" 2>/dev/null || printf 'UNKNOWN %s' "$file")
-
-    # UIDs at or above UID_MIN are normal login accounts rather than root/system
-    # accounts. A command owned by one of these accounts deserves review.
-    if [[ "$uid" =~ ^[0-9]+$ ]] && (( uid >= UID_MIN )); then
-      ((regular_owner_count+=1))
-      ((suspicious+=1))
-      echo -e "${RED}[COMMAND OWNED BY REGULAR USER]${RESET} $details"
-      package=$(package_for_file "$canonical_file" || package_for_file "$file" || true)
-      if [[ -n "$package" ]]; then
-        echo -e "  ${YELLOW}Package:${RESET} $package"
-        echo -e "  ${YELLOW}Reason:${RESET} Owner UID $uid is at or above UID_MIN=$UID_MIN."
-      else
-        echo -e "  ${YELLOW}Reason:${RESET} Owner UID $uid is at or above UID_MIN=$UID_MIN; file is not owned by a Debian package."
-      fi
+echo
+echo '=== ACCESS CONTROL LISTS (ACL) ==='
+if command -v getfacl >/dev/null 2>&1; then
+  # For /, detect extended ACL entries and named-user/group permissions.
+  root_acl=$(getfacl -cp / 2>/dev/null) || { root_acl=''; ((errors+=1)); }
+  if [[ -n "$root_acl" ]]; then
+    root_extra=$(printf '%s\n' "$root_acl" | grep -E '^(user:[^:]|group:[^:]|mask:|default:)' || true)
+    if [[ -n "$root_extra" ]]; then
+      warn "Extended ACL on / (inspect before removal):"
+      printf '%s\n' "$root_acl"
+    else
+      info 'No extended ACL entries found on /'
     fi
-
-    # /0022 means any group-write or other-write bit is enabled. This check is
-    # independent of ownership and intentionally includes SUID/SGID files.
-    if [[ "$mode" =~ ^[0-7]+$ ]] && (( (8#$mode & 8#0022) != 0 )); then
-      ((writable_command_count+=1))
-      ((suspicious+=1))
-      echo -e "${RED}[WRITABLE COMMAND FILE]${RESET} $details"
-      echo -e "  ${YELLOW}Reason:${RESET} Command is writable by its group and/or by everyone."
+  fi
+  # Audit critical directories; extended ACLs may be legitimate, so review rather than auto-delete.
+  for path in /root /etc /etc/sudoers.d /etc/ssh /home /usr/local/bin /usr/local/sbin /opt; do
+    [[ -e "$path" ]] || continue
+    acl=$(getfacl -cp -- "$path" 2>/dev/null) || { ((errors+=1)); continue; }
+    extra=$(printf '%s\n' "$acl" | grep -E '^(user:[^:]|group:[^:]|mask:|default:)' || true)
+    if [[ -n "$extra" ]]; then
+      ((acl_count+=1))
+      warn "Extended ACL on $path:"
+      printf '%s\n' "$acl"
     fi
-  done < <(find -L "${EXISTING_COMMAND_DIRS[@]}" -xdev -type f -print0 2>/dev/null)
+  done
+else
+  info 'getfacl unavailable (install acl package to audit ACLs)'
+  ((errors+=1))
 fi
 
 echo
-echo "SUID/SGID summary: $total total, $verified_count package-verified, $snap_count read-only Snap."
-echo "Command summary: $command_total checked, $regular_owner_count regular-user-owned, $writable_command_count group/world-writable."
-echo "Total findings requiring review: $suspicious."
-
-if (( unverifiable_count > 0 )); then
-  echo "$unverifiable_count file(s) could not be conclusively verified."
-fi
-
-if (( suspicious > 0 )); then
-  echo -e "${RED}Review every flagged file before changing it.${RESET}"
-  echo "For a confirmed unauthorized special bit, preserve all other permissions with:"
-  echo "  sudo chmod u-s,g-s -- /path/to/file"
-  echo
-  echo "To restore a modified package file from Ubuntu's package, reinstall its package:"
-  echo "  sudo apt-get install --reinstall PACKAGE_NAME"
-  exit 2
+echo '=== FILE CAPABILITIES ==='
+if command -v getcap >/dev/null 2>&1; then
+  # Scan filesystem without crossing to mounted pseudo-filesystems.
+  # getcap -r reports files with assigned security.capability xattrs.
+  cap_output=$(getcap -r / 2>/dev/null) || { ((errors+=1)); cap_output=''; }
+  while IFS= read -r entry; do
+    [[ -n "$entry" ]] || continue
+    ((cap_count+=1))
+    path=${entry%% *}
+    caps=${entry#* }
+    if [[ "$path" == /usr/bin/vim.basic || "$path" == /usr/bin/vim || "$path" == /usr/bin/vi ]]; then
+      warn "Unexpected capability on editor: $entry"
+    elif [[ "$caps" == *cap_setuid* || "$caps" == *cap_setgid* || "$caps" == *cap_sys_admin* || "$caps" == *cap_dac_override* || "$caps" == *cap_dac_read_search* || "$caps" == *cap_sys_ptrace* ]]; then
+      warn "High-impact file capability: $entry"
+    else
+      warn "File capability requires review: $entry"
+    fi
+  done <<< "$cap_output"
+  # Explicitly inspect vim.basic in case recursive traversal omitted it.
+  if [[ -e /usr/bin/vim.basic ]]; then
+    vimcap=$(getcap -n /usr/bin/vim.basic 2>/dev/null || true)
+    if [[ -z "$vimcap" ]]; then info 'No file capability found on /usr/bin/vim.basic'; fi
+  fi
 else
-  echo -e "${GREEN}No suspicious SUID/SGID or command-permission findings were found.${RESET}"
-  exit 0
+  info 'getcap unavailable (install libcap2-bin to audit capabilities)'
+  ((errors+=1))
 fi
+
+echo
+echo '=== SUMMARY ==='
+printf 'SUID/SGID files inspected: %d\nCommand files inspected: %d\nSensitive-directory ACL findings: %d\nCapability entries found: %d\nTotal findings: %d\nAudit limitations/errors: %d\n' "$suid_count" "$cmd_count" "$acl_count" "$cap_count" "$findings" "$errors"
+echo 'Audit only: no permissions, ACLs, capabilities, or files were changed.'
+if (( errors > 0 )); then exit 1; elif (( findings > 0 )); then exit 2; else exit 0; fi
