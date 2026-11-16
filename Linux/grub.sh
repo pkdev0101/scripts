@@ -1,300 +1,104 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
 
-GRUB_FILE="/etc/default/grub"
-STAMP="$(date +%Y%m%d-%H%M%S)"
-BACKUP="/root/grub-backup-$STAMP"
+GRUB_FILE=/etc/default/grub
+GRUB_CFG=/boot/grub/grub.cfg
+GRUB_USERS_FILE=/etc/grub.d/01_users
+STAMP=$(date +%Y%m%d-%H%M%S)
+BACKUP="$(mktemp -d "/root/grub-backup-${STAMP}-XXXXXXXX")"
+chmod 700 "$BACKUP"
 
-echo "=========================================================="
-echo "                   GRUB HARDENING"
-echo "=========================================================="
+if (( EUID != 0 )); then echo 'Run with sudo bash grub_hardening_complete.sh' >&2; exit 1; fi
+for cmd in python3 grub-mkpasswd-pbkdf2 grub-mkconfig; do
+  command -v "$cmd" >/dev/null || { echo "Missing $cmd" >&2; exit 1; }
+done
+[[ -f "$GRUB_FILE" && -d /etc/grub.d ]] || { echo 'GRUB configuration missing' >&2; exit 1; }
 
-if [[ $EUID -ne 0 ]]; then
-    echo "ERROR: Run this script as root:"
-    echo "  sudo bash $0"
-    exit 1
-fi
+cp -a "$GRUB_FILE" "$BACKUP/grub.default"
+if [[ -e "$GRUB_USERS_FILE" ]]; then cp -a "$GRUB_USERS_FILE" "$BACKUP/01_users"; else touch "$BACKUP/01_users.absent"; fi
+if [[ -f "$GRUB_CFG" ]]; then cp -a "$GRUB_CFG" "$BACKUP/grub.cfg"; fi
+printf 'Backup: %s\n' "$BACKUP"
 
-if [[ ! -f "$GRUB_FILE" ]]; then
-    echo "ERROR: $GRUB_FILE does not exist."
-    exit 1
-fi
-
-# ==========================================================
-# BACKUP
-# ==========================================================
-
-echo
-echo "[*] Backing up GRUB configuration..."
-
-mkdir -p "$BACKUP"
-cp -a "$GRUB_FILE" "$BACKUP/grub"
-
-if [[ -f /boot/grub/grub.cfg ]]; then
-    cp -a /boot/grub/grub.cfg "$BACKUP/grub.cfg" 2>/dev/null || true
-fi
-
-echo "[+] Backup created:"
-echo "    $BACKUP"
-
-restore_backup() {
-    echo
-    echo "[!] Restoring original GRUB configuration..."
-    cp -a "$BACKUP/grub" "$GRUB_FILE"
-
-    if [[ -f "$BACKUP/grub.cfg" ]]; then
-        cp -a "$BACKUP/grub.cfg" /boot/grub/grub.cfg 2>/dev/null || true
-    fi
-
-    echo "[+] Restore complete."
-    exit 1
+modified=0
+restore() {
+  echo 'Restoring GRUB files after failure...' >&2
+  cp -a "$BACKUP/grub.default" "$GRUB_FILE"
+  if [[ -e "$BACKUP/01_users" ]]; then cp -a "$BACKUP/01_users" "$GRUB_USERS_FILE"; else rm -f "$GRUB_USERS_FILE"; fi
+  if [[ -e "$BACKUP/grub.cfg" ]]; then cp -a "$BACKUP/grub.cfg" "$GRUB_CFG"; fi
 }
+on_error() { local status=$?; trap - ERR; if (( modified )); then restore; fi; exit "$status"; }
+trap on_error ERR
 
-# ==========================================================
-# PRESERVE EXISTING VALUES AND ADD ONLY MISSING PARAMETERS
-#
-# Screenshot requirements:
-#
-# GRUB_CMDLINE_LINUX:
-#   slab_nomerge
-#   randomize_kstack_offset=on
-#   noexec=off
-#   debugfs=off
-#   page_poison=1
-#
-# GRUB_CMDLINE_LINUX_DEFAULT:
-#   quiet
-#   splash
-#   pti=on
-#   seccomp=1
-#
-# Existing unrelated parameters are preserved.
-# ==========================================================
+# Obtain hash without exposing the password as an argument or storing plaintext.
+echo 'Enter and confirm a new GRUB administrator password:'
+HASH_OUTPUT=$(grub-mkpasswd-pbkdf2)
+HASH=$(printf '%s\n' "$HASH_OUTPUT" | grep -oE 'grub\.pbkdf2\.sha512\.[^[:space:]]+' | tail -n 1)
+unset HASH_OUTPUT
+[[ -n "$HASH" ]] || { echo 'Unable to extract PBKDF2 hash' >&2; exit 1; }
 
-echo
-echo "[*] Adding required kernel parameters without overwriting existing ones..."
-
+# Update only specified parameters, preserving other existing values.
+modified=1
 python3 - "$GRUB_FILE" <<'PY'
 from pathlib import Path
-import re
-import sys
-
-path = Path(sys.argv[1])
-text = path.read_text()
-
-wanted = {
-    "GRUB_CMDLINE_LINUX": [
-        "slab_nomerge",
-        "randomize_kstack_offset=on",
-        "noexec=off",
-        "debugfs=off",
-        "page_poison=1",
-    ],
-    "GRUB_CMDLINE_LINUX_DEFAULT": [
-        "quiet",
-        "splash",
-        "pti=on",
-        "seccomp=1",
-    ],
+import re,sys
+path=Path(sys.argv[1]); text=path.read_text()
+wanted={
+ 'GRUB_CMDLINE_LINUX':['slab_nomerge','randomize_kstack_offset=on','noexec=off','debugfs=off','page_poison=1'],
+ 'GRUB_CMDLINE_LINUX_DEFAULT':['quiet','splash','pti=on','seccomp=1'],
 }
-
-def get_pattern(key):
-    return re.compile(
-        rf'^[ \t]*{re.escape(key)}[ \t]*=[ \t]*"([^"]*)"[ \t]*$',
-        re.MULTILINE
-    )
-
-# First add required values to the correct variables.
 for key, additions in wanted.items():
-    pattern = get_pattern(key)
-    match = pattern.search(text)
-
-    if match:
-        current = match.group(1).split()
-
-        for item in additions:
-            if item not in current:
-                current.append(item)
-
-        replacement = f'{key}="{" ".join(current)}"'
-        text = pattern.sub(replacement, text, count=1)
-
-    else:
-        if not text.endswith("\n"):
-            text += "\n"
-        text += f'{key}="{" ".join(additions)}"\n'
-
-# Match the screenshots exactly for these settings:
-# - page_poison=1 belongs in GRUB_CMDLINE_LINUX
-# - pti=on belongs in GRUB_CMDLINE_LINUX_DEFAULT
-# - seccomp=1 belongs in GRUB_CMDLINE_LINUX_DEFAULT
-linux_pattern = get_pattern("GRUB_CMDLINE_LINUX")
-default_pattern = get_pattern("GRUB_CMDLINE_LINUX_DEFAULT")
-
-linux_match = linux_pattern.search(text)
-default_match = default_pattern.search(text)
-
-if linux_match:
-    vals = linux_match.group(1).split()
-    # Remove screenshot-specific DEFAULT parameters from this line if an older
-    # script placed them here.
-    vals = [x for x in vals if x not in ("pti=on", "seccomp=1")]
-    if "page_poison=1" not in vals:
-        vals.append("page_poison=1")
-    text = linux_pattern.sub(
-        f'GRUB_CMDLINE_LINUX="{" ".join(vals)}"',
-        text,
-        count=1
-    )
-
-if default_match:
-    # Re-read after possible text change.
-    default_match = default_pattern.search(text)
-    vals = default_match.group(1).split()
-
-    # page_poison is required in GRUB_CMDLINE_LINUX, not DEFAULT.
-    vals = [x for x in vals if x != "page_poison=1"]
-
-    for item in ("pti=on", "seccomp=1"):
-        if item not in vals:
-            vals.append(item)
-
-    text = default_pattern.sub(
-        f'GRUB_CMDLINE_LINUX_DEFAULT="{" ".join(vals)}"',
-        text,
-        count=1
-    )
-
+    pattern=re.compile(r'^\s*'+re.escape(key)+r'\s*=\s*"([^"]*)"\s*$',re.M)
+    matches=list(pattern.finditer(text))
+    if len(matches)>1: raise SystemExit(f'Duplicate {key}; refusing to edit')
+    current=matches[0].group(1).split() if matches else []
+    current=[x for x in current if x not in ({'pti=on','seccomp=1'} if key=='GRUB_CMDLINE_LINUX' else {'page_poison=1'})]
+    for value in additions:
+        if value not in current: current.append(value)
+    replacement=f'{key}="{" ".join(current)}"'
+    if matches: text=pattern.sub(lambda _:replacement,text,count=1)
+    else: text=text.rstrip('\n')+'\n'+replacement+'\n'
+# Prevent GRUB recovery menu entries; note this does not prevent alternate boot media.
+pattern=re.compile(r'^\s*GRUB_DISABLE_RECOVERY\s*=.*$',re.M)
+if len(pattern.findall(text))>1: raise SystemExit('Duplicate GRUB_DISABLE_RECOVERY')
+if pattern.search(text): text=pattern.sub('GRUB_DISABLE_RECOVERY="true"',text,count=1)
+else: text=text.rstrip('\n')+'\nGRUB_DISABLE_RECOVERY="true"\n'
 path.write_text(text)
 PY
 
-# ==========================================================
-# PERMISSIONS
-# ==========================================================
-
-chown root:root "$GRUB_FILE"
+# 01_users is sourced by grub-mkconfig; no plaintext password stored.
+cat > "$GRUB_USERS_FILE" <<EOF
+#!/bin/sh
+cat <<'GRUB_USERS_EOF'
+set superusers="grubadmin"
+password_pbkdf2 grubadmin $HASH
+GRUB_USERS_EOF
+EOF
+unset HASH
+chown root:root "$GRUB_USERS_FILE" "$GRUB_FILE"
+chmod 700 "$GRUB_USERS_FILE"
 chmod 644 "$GRUB_FILE"
 
-echo
-echo "[+] Current GRUB command line settings:"
-grep -E '^GRUB_CMDLINE_LINUX(_DEFAULT)?=' "$GRUB_FILE" || true
-
-# ==========================================================
-# VERIFY REQUIRED PARAMETERS BEFORE REGENERATING GRUB
-# ==========================================================
-
-echo
-echo "[*] Verifying required GRUB parameters..."
-
-GRUB_LINUX_LINE="$(grep -E '^GRUB_CMDLINE_LINUX=' "$GRUB_FILE" || true)"
-GRUB_DEFAULT_LINE="$(grep -E '^GRUB_CMDLINE_LINUX_DEFAULT=' "$GRUB_FILE" || true)"
-
-REQUIRED_LINUX_PARAMS=(
-    "slab_nomerge"
-    "randomize_kstack_offset=on"
-    "noexec=off"
-    "debugfs=off"
-    "page_poison=1"
-)
-
-REQUIRED_DEFAULT_PARAMS=(
-    "quiet"
-    "splash"
-    "pti=on"
-    "seccomp=1"
-)
-
-VERIFY_FAILED=0
-
-for param in "${REQUIRED_LINUX_PARAMS[@]}"; do
-    if grep -Fq "$param" <<< "$GRUB_LINUX_LINE"; then
-        echo "PASS: GRUB_CMDLINE_LINUX contains $param"
-    else
-        echo "FAIL: GRUB_CMDLINE_LINUX missing $param"
-        VERIFY_FAILED=1
-    fi
-done
-
-for param in "${REQUIRED_DEFAULT_PARAMS[@]}"; do
-    if grep -Fq "$param" <<< "$GRUB_DEFAULT_LINE"; then
-        echo "PASS: GRUB_CMDLINE_LINUX_DEFAULT contains $param"
-    else
-        echo "FAIL: GRUB_CMDLINE_LINUX_DEFAULT missing $param"
-        VERIFY_FAILED=1
-    fi
-done
-
-# Explicitly verify screenshot-specific placement.
-if grep -Fq "page_poison=1" <<< "$GRUB_DEFAULT_LINE"; then
-    echo "FAIL: page_poison=1 is still in GRUB_CMDLINE_LINUX_DEFAULT"
-    VERIFY_FAILED=1
+# Verify before replacing grub.cfg. GRUB menu entries generated by grub-mkconfig
+# may require password for normal boot; inspect the output before reboot.
+TMP_CFG=$(mktemp /boot/grub/grub.cfg.new.XXXXXXXX)
+trap 'rm -f "${TMP_CFG:-}"' EXIT
+grub-mkconfig -o "$TMP_CFG"
+if ! grep -q 'password_pbkdf2 grubadmin' "$TMP_CFG" || ! grep -q 'set superusers=' "$TMP_CFG"; then
+  echo 'Generated GRUB configuration does not contain password protection' >&2
+  false
 fi
-
-if grep -Fq "pti=on" <<< "$GRUB_LINUX_LINE"; then
-    echo "FAIL: pti=on is still in GRUB_CMDLINE_LINUX instead of DEFAULT"
-    VERIFY_FAILED=1
+if ! grep -q '^menuentry ' "$TMP_CFG"; then
+  echo 'No boot menu entries found; refusing installation' >&2
+  false
 fi
-
-if grep -Fq "seccomp=1" <<< "$GRUB_LINUX_LINE"; then
-    echo "FAIL: seccomp=1 is in GRUB_CMDLINE_LINUX instead of DEFAULT"
-    VERIFY_FAILED=1
-fi
-
-if [[ "$VERIFY_FAILED" -ne 0 ]]; then
-    echo "[!] Required GRUB parameters were not applied correctly."
-    restore_backup
-fi
-
-# ==========================================================
-# GENERATE GRUB CONFIG
-# ==========================================================
-
-echo
-echo "[*] Regenerating GRUB configuration..."
-
-GENERATE_OK=0
-
-if command -v update-grub >/dev/null 2>&1; then
-    if update-grub; then
-        GENERATE_OK=1
-    fi
-elif command -v grub-mkconfig >/dev/null 2>&1; then
-    if grub-mkconfig -o /boot/grub/grub.cfg; then
-        GENERATE_OK=1
-    fi
-else
-    echo "[!] Neither update-grub nor grub-mkconfig was found."
-fi
-
-if [[ "$GENERATE_OK" -ne 1 ]]; then
-    echo "[!] GRUB configuration generation failed."
-    restore_backup
-fi
-
-# ==========================================================
-# FINAL VERIFICATION
-# ==========================================================
-
-echo
-echo "=========================================================="
-echo "                   GRUB SUMMARY"
-echo "=========================================================="
-
-grep -E '^GRUB_CMDLINE_LINUX(_DEFAULT)?=' "$GRUB_FILE" || true
-
-echo
-echo "[+] GRUB configuration updated successfully."
-echo "[+] Backup:"
-echo "    $BACKUP"
-echo
-echo "Expected required parameters:"
-echo '  GRUB_CMDLINE_LINUX: slab_nomerge randomize_kstack_offset=on noexec=off debugfs=off page_poison=1'
-echo '  GRUB_CMDLINE_LINUX_DEFAULT: quiet splash pti=on seccomp=1'
-echo
-echo "Screenshot checks:"
-echo "  - page_poison=1 -> GRUB_CMDLINE_LINUX"
-echo "  - pti=on        -> GRUB_CMDLINE_LINUX_DEFAULT"
-echo "  - seccomp=1     -> GRUB_CMDLINE_LINUX_DEFAULT"
-echo
-echo "A reboot is required before new kernel command-line options take effect."
-echo "=========================================================="
+# Back up metadata and replace generated config only after validation.
+chown root:root "$TMP_CFG"
+chmod 600 "$TMP_CFG"
+mv -f "$TMP_CFG" "$GRUB_CFG"
+TMP_CFG=''
+trap - ERR
+modified=0
+printf '\nGRUB configuration generated successfully. Backup: %s\n' "$BACKUP"
+echo 'IMPORTANT: inspect /boot/grub/grub.cfg and confirm normal boot access before rebooting.'
+echo 'A GRUB password protects editing and command-line access; normal menu entries may also require authentication.'
+echo 'Reboot is required for new kernel parameters to take effect.'
