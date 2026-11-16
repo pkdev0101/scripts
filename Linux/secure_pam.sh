@@ -1,449 +1,112 @@
-
 #!/usr/bin/env bash
-# ============================================================
-# PAM HARDENING - DEBIAN / UBUNTU / LINUX MINT
-#
-# Requirements:
-#   Password length: 14
-#   Uppercase: 1
-#   Lowercase: 1
-#   Digit: 1
-#   Special character: 1
-#   Enforce for root: yes
-#
-#   Failed attempts: 5
-#   Failure window: 900 seconds
-#   Lockout: 1800 seconds
-#   Root lockout: enabled
-#
-# Usage:
-#   sudo bash pam_hardening.sh
-#
-# IMPORTANT:
-# Run from a VM console with snapshot/recovery access.
-# Keep an existing admin session open while testing.
-# ============================================================
-
+# Conservative PAM hardening for standard Debian/Ubuntu/Linux Mint local-user stacks.
+# Run at a VM console with a snapshot and an existing admin session kept open.
 set -Eeuo pipefail
-
-# ------------------------------------------------------------
-# 1. ROOT AND OS CHECKS
-# ------------------------------------------------------------
-
-if [[ "$EUID" -ne 0 ]]; then
-    echo "ERROR: Run with sudo bash $0"
-    exit 1
-fi
-
-if [[ ! -r /etc/os-release ]]; then
-    echo "ERROR: Cannot identify operating system."
-    exit 1
-fi
-
+umask 077
+[[ $EUID -eq 0 ]] || { echo 'Run as root: sudo bash pam_hardening_complete.sh' >&2; exit 1; }
+for cmd in python3 mktemp cp mv chmod chown grep; do command -v "$cmd" >/dev/null || { echo "Missing $cmd" >&2; exit 1; }; done
 source /etc/os-release
-
-case "${ID:-}" in
-    debian|ubuntu|linuxmint)
-        echo "Detected: ${PRETTY_NAME:-Linux}"
-        ;;
-    *)
-        echo "ERROR: Unsupported distribution."
-        exit 1
-        ;;
-esac
-
-AUTH="/etc/pam.d/common-auth"
-ACCOUNT="/etc/pam.d/common-account"
-PASSWORD="/etc/pam.d/common-password"
-
-PWQUALITY="/etc/security/pwquality.conf"
-FAILLOCK="/etc/security/faillock.conf"
-
-# ------------------------------------------------------------
-# 2. CREATE BACKUP
-# ------------------------------------------------------------
-
-BACKUP="$(mktemp -d /root/pam-backup-XXXXXXXX)"
-chmod 700 "$BACKUP"
-
-echo
-echo "[*] Creating PAM backup..."
-
-cp -a /etc/pam.d "$BACKUP/"
-cp -a /etc/security "$BACKUP/"
-
-echo "[OK] Backup saved to: $BACKUP"
-
-# ------------------------------------------------------------
-# 3. VERIFY FILES AND PAM MODULES
-# ------------------------------------------------------------
-
-for file in "$AUTH" "$ACCOUNT" "$PASSWORD"; do
-    if [[ ! -f "$file" ]]; then
-        echo "ERROR: Missing $file"
-        exit 1
-    fi
-done
-
-for module in \
-    pam_unix.so \
-    pam_pwquality.so \
-    pam_faillock.so
-do
-    if ! find /lib /usr/lib \
-        -type f -name "$module" \
-        -print -quit 2>/dev/null | grep -q .; then
-
-        echo "ERROR: Missing PAM module: $module"
-        echo "No PAM configuration modified."
-        exit 1
-    fi
-done
-
-# ------------------------------------------------------------
-# 4. VALIDATE EXISTING PAM STACK
-# ------------------------------------------------------------
-
-# Reject custom authentication providers.
-# Their control flow must be reviewed individually.
-
-if grep -Eq \
-'pam_(sss|ldap|krb5|winbind|systemd_home)\.so' \
-"$AUTH" "$ACCOUNT" "$PASSWORD"; then
-
-    echo "ERROR: Custom authentication provider detected."
-    echo "No PAM configuration modified."
+case "${ID:-}" in debian|ubuntu|linuxmint) ;; *) echo 'Unsupported OS' >&2; exit 1;; esac
+for module in pam_unix.so pam_pwquality.so pam_pwhistory.so pam_faillock.so; do
+  if ! find /lib /usr/lib -type f -name "$module" -print -quit 2>/dev/null | grep -q .; then
+    echo "Missing $module. Install the appropriate PAM package first; no changes made." >&2
     exit 1
-fi
-
-python3 - "$AUTH" "$ACCOUNT" "$PASSWORD" <<'PY'
-import re
-import sys
-from pathlib import Path
-
-auth = Path(sys.argv[1])
-account = Path(sys.argv[2])
-password = Path(sys.argv[3])
-
-def active(path):
-    return [
-        line.strip()
-        for line in path.read_text().splitlines()
-        if line.strip()
-        and not line.lstrip().startswith("#")
-    ]
-
-a = active(auth)
-c = active(account)
-p = active(password)
-
-auth_patterns = [
-    r"auth\s+\[success=1\s+default=ignore\]\s+pam_unix\.so(?:\s+.*)?",
-    r"auth\s+requisite\s+pam_deny\.so",
-    r"auth\s+required\s+pam_permit\.so",
-]
-
-if len(a) != 3:
-    raise SystemExit(
-        "Unsupported common-auth layout. No changes made."
-    )
-
-for pattern, line in zip(auth_patterns, a):
-    if not re.fullmatch(pattern, line):
-        raise SystemExit(
-            "Unexpected authentication rule. No changes made."
-        )
-
-if any("pam_faillock.so" in line for line in a + c):
-    raise SystemExit(
-        "Existing faillock integration detected. No changes made."
-    )
-
-allowed_password = {
-    "pam_unix.so",
-    "pam_deny.so",
-    "pam_permit.so",
-    "pam_pwquality.so",
-    "pam_pwhistory.so",
-}
-
-for line in p:
-    modules = re.findall(r"pam_[\w-]+\.so", line)
-
-    if any(m not in allowed_password for m in modules):
-        raise SystemExit(
-            "Custom password module detected. No changes made."
-        )
-
-allowed_account = {
-    "pam_unix.so",
-    "pam_deny.so",
-    "pam_permit.so",
-}
-
-for line in c:
-    modules = re.findall(r"pam_[\w-]+\.so", line)
-
-    if any(m not in allowed_account for m in modules):
-        raise SystemExit(
-            "Custom account module detected. No changes made."
-        )
-
-if not any("pam_unix.so" in line for line in c):
-    raise SystemExit(
-        "Missing pam_unix account rule. No changes made."
-    )
-
-if sum("pam_unix.so" in line for line in p) != 1:
-    raise SystemExit(
-        "Unexpected password stack. No changes made."
-    )
-
-print("[OK] PAM stack validated.")
-PY
-
-# ------------------------------------------------------------
-# 5. CONFIGURE PASSWORD QUALITY
-# ------------------------------------------------------------
-
-echo
-echo "[*] Configuring password complexity..."
-
-cat > "$PWQUALITY" <<'EOF'
-# Password quality requirements
-
-retry = 3
-minlen = 14
-minclass = 4
-
-dcredit = -1
-ucredit = -1
-ocredit = -1
-lcredit = -1
-
-enforcing = 1
-enforce_for_root = 1
-EOF
-
-chown root:root "$PWQUALITY"
-chmod 644 "$PWQUALITY"
-
-# ------------------------------------------------------------
-# 6. CONFIGURE ACCOUNT LOCKOUT
-# ------------------------------------------------------------
-
-echo
-echo "[*] Configuring account lockout..."
-
-cat > "$FAILLOCK" <<'EOF'
-# Account lockout policy
-
-deny = 5
-fail_interval = 900
-unlock_time = 1800
-
-even_deny_root
-root_unlock_time = 1800
-silent
-EOF
-
-chown root:root "$FAILLOCK"
-chmod 644 "$FAILLOCK"
-
-# ------------------------------------------------------------
-# 7. UPDATE PAM STACKS
-# ------------------------------------------------------------
-
-echo
-echo "[*] Updating PAM authentication rules..."
-
-python3 - "$AUTH" "$ACCOUNT" "$PASSWORD" <<'PY'
-import re
-import sys
-from pathlib import Path
-
-auth = Path(sys.argv[1])
-account = Path(sys.argv[2])
-password = Path(sys.argv[3])
-
-# ---------------------------------------------------------
-# common-auth
-# ---------------------------------------------------------
-
-lines = auth.read_text().splitlines()
-
-unix_idx = next(
-    i for i, line in enumerate(lines)
-    if re.match(
-        r"^\s*auth\s+\[success=1\s+default=ignore\]"
-        r"\s+pam_unix\.so",
-        line
-    )
-)
-
-# Successful authentication skips authfail.
-# authsucc resets the failed-login counter.
-
-lines[unix_idx] = re.sub(
-    r"\[success=1\s+default=ignore\]",
-    "[success=2 default=ignore]",
-    lines[unix_idx]
-)
-
-lines.insert(
-    unix_idx,
-    "auth required pam_faillock.so preauth silent"
-)
-
-unix_idx += 1
-
-lines.insert(
-    unix_idx + 1,
-    "auth [default=die] pam_faillock.so authfail"
-)
-
-lines.insert(
-    unix_idx + 2,
-    "auth sufficient pam_faillock.so authsucc"
-)
-
-auth.write_text("\n".join(lines) + "\n")
-
-# ---------------------------------------------------------
-# common-account
-# ---------------------------------------------------------
-
-lines = account.read_text().splitlines()
-
-insert_at = next(
-    (
-        i for i, line in enumerate(lines)
-        if re.match(r"^\s*account\s+", line)
-    ),
-    len(lines)
-)
-
-lines.insert(
-    insert_at,
-    "account required pam_faillock.so"
-)
-
-account.write_text("\n".join(lines) + "\n")
-
-# ---------------------------------------------------------
-# common-password
-# ---------------------------------------------------------
-
-lines = password.read_text().splitlines()
-
-# Remove any existing active pwquality rules.
-lines = [
-    line for line in lines
-    if not (
-        re.match(r"^\s*password\s+", line)
-        and "pam_pwquality.so" in line
-    )
-]
-
-unix_idx = next(
-    i for i, line in enumerate(lines)
-    if re.match(r"^\s*password\s+", line)
-    and "pam_unix.so" in line
-)
-
-lines.insert(
-    unix_idx,
-    "password requisite pam_pwquality.so "
-    "retry=3 minlen=14 "
-    "dcredit=-1 ucredit=-1 "
-    "ocredit=-1 lcredit=-1 "
-    "enforce_for_root"
-)
-
-# Ensure pam_unix can reuse the password already
-# collected by pam_pwquality.
-
-unix_idx += 1
-
-if "use_authtok" not in lines[unix_idx]:
-    lines[unix_idx] += " use_authtok"
-
-password.write_text("\n".join(lines) + "\n")
-
-print("[OK] PAM configuration updated.")
-PY
-
-# ------------------------------------------------------------
-# 8. SECURE FILE PERMISSIONS
-# ------------------------------------------------------------
-
-echo
-echo "[*] Securing PAM configuration permissions..."
-
-for file in "$AUTH" "$ACCOUNT" "$PASSWORD"; do
-    chown root:root "$file"
-    chmod 644 "$file"
+  fi
 done
+BACKUP=$(mktemp -d /root/pam-backup-XXXXXXXX)
+cp -a /etc/pam.d /etc/security "$BACKUP/"
+echo "Backup: $BACKUP"
+WORK=$(mktemp -d /root/pam-stage-XXXXXXXX)
+trap 'rm -rf "$WORK"' EXIT
+# Validate and generate all proposed files before changing any live files.
+python3 - "$WORK" <<'PY'
+from pathlib import Path
+import re,sys
+w=Path(sys.argv[1]); pam=Path('/etc/pam.d')
 
-# ------------------------------------------------------------
-# 9. VERIFY PASSWORD COMPLEXITY
-# ------------------------------------------------------------
+def active(name):
+    content=(pam/name).read_text()
+    lines=[s.strip() for s in content.splitlines() if s.strip() and not s.lstrip().startswith('#')]
+    return content,lines
 
-echo
-echo "========================================"
-echo "PASSWORD COMPLEXITY"
-echo "========================================"
-
-grep -nE \
-'^[[:space:]]*password[[:space:]].*pam_pwquality\.so' \
-"$PASSWORD" || true
-
-grep -E \
-'^[[:space:]]*(minlen|minclass|dcredit|ucredit|ocredit|lcredit|enforce_for_root)[[:space:]]*=' \
-"$PWQUALITY" || true
-
-# ------------------------------------------------------------
-# 10. VERIFY ACCOUNT LOCKOUT
-# ------------------------------------------------------------
-
-echo
-echo "========================================"
-echo "ACCOUNT LOCKOUT"
-echo "========================================"
-
-grep -nE \
-'^[[:space:]]*auth[[:space:]].*pam_faillock\.so' \
-"$AUTH" || true
-
-grep -nE \
-'^[[:space:]]*account[[:space:]].*pam_faillock\.so' \
-"$ACCOUNT" || true
-
-grep -E \
-'^[[:space:]]*(deny|fail_interval|unlock_time|even_deny_root|root_unlock_time)' \
-"$FAILLOCK" || true
-
-# ------------------------------------------------------------
-# 11. FINAL SUMMARY
-# ------------------------------------------------------------
-
-echo
-echo "========================================"
-echo "PAM HARDENING COMPLETE"
-echo "========================================"
-
-echo "[OK] Password complexity configured."
-echo "[OK] Root password complexity configured."
-echo "[OK] Account lockout configured."
-echo "[OK] Root lockout configured."
-echo "[OK] PAM backup created."
-echo
-echo "Backup directory: $BACKUP"
-echo
-echo "IMPORTANT:"
-echo "Keep your current admin session open."
-echo "Test a new login before closing it."
-echo "If authentication fails, restore from"
-echo "the backup using VM console recovery."
-echo
-echo "Done."
+auth,al=active('common-auth')
+acct,cl=active('common-account')
+pwd,pl=active('common-password')
+sess,sl=active('common-session')
+# Accept only the standard three-rule local authentication stack.
+patterns=[r'auth\s+\[success=1\s+default=ignore\]\s+pam_unix\.so(?:\s+.*)?',
+          r'auth\s+requisite\s+pam_deny\.so',
+          r'auth\s+required\s+pam_permit\.so']
+if len(al)!=3 or any(not re.fullmatch(p,x) for p,x in zip(patterns,al)):
+    raise SystemExit('Unsupported common-auth; no live files changed')
+# Account stack must be the standard Debian three-rule sequence.
+cpats=[r'account\s+\[success=1\s+new_authtok_reqd=done\s+default=ignore\]\s+pam_unix\.so(?:\s+.*)?',
+       r'account\s+requisite\s+pam_deny\.so',
+       r'account\s+required\s+pam_permit\.so']
+if len(cl)!=3 or any(not re.fullmatch(p,x) for p,x in zip(cpats,cl)):
+    raise SystemExit('Unsupported common-account; no live files changed')
+# Standard Debian password stack: unix, deny, permit, optional pam_gnome_keyring (not accepted).
+ppats=[r'password\s+\[success=1\s+default=ignore\]\s+pam_unix\.so(?:\s+.*)?',
+       r'password\s+requisite\s+pam_deny\.so',
+       r'password\s+required\s+pam_permit\.so']
+if len(pl)!=3 or any(not re.fullmatch(p,x) for p,x in zip(ppats,pl)):
+    raise SystemExit('Unsupported common-password (possibly already hardened); no live files changed')
+# Existing PAM session logging must be present; don't alter session stack blindly.
+if not any(re.search(r'^session\s+.*\bpam_unix\.so\b',s) for s in sl):
+    raise SystemExit('common-session lacks pam_unix session logging; no live files changed')
+# Preserve comments but replace active lines with verified local stack.
+def replace_active(original, new):
+    comments=[s for s in original.splitlines() if not s.strip() or s.lstrip().startswith('#')]
+    return '\n'.join(comments + ['# Managed by pam_hardening_complete.sh'] + new) + '\n'
+# Correct flow: successful pam_unix skips ONLY authfail, then executes authsucc.
+# authsucc resets failure count and succeeds; failure goes through authfail (die).
+auth_rules=[
+ 'auth requisite pam_faillock.so preauth silent',
+ al[0],
+ 'auth [default=die] pam_faillock.so authfail',
+ 'auth sufficient pam_faillock.so authsucc',
+ al[1],al[2]
+]
+acct_rules=['account required pam_faillock.so']+cl
+# pam_pwquality prompts, pam_pwhistory checks reuse, pam_unix writes the same token.
+unix=pl[0]
+if 'use_authtok' not in unix.split(): unix += ' use_authtok'
+pwd_rules=[
+ 'password requisite pam_pwquality.so retry=3 enforce_for_root',
+ 'password required pam_pwhistory.so remember=5 use_authtok enforce_for_root',
+ unix,pl[1],pl[2]
+]
+(w/'common-auth').write_text(replace_active(auth,auth_rules))
+(w/'common-account').write_text(replace_active(acct,acct_rules))
+(w/'common-password').write_text(replace_active(pwd,pwd_rules))
+(w/'pwquality.conf').write_text('''# Password complexity\nretry = 3\nminlen = 14\nminclass = 4\ndcredit = -1\nucredit = -1\nlcredit = -1\nocredit = -1\nmaxrepeat = 2\nmaxclassrepeat = 3\nenforcing = 1\nenforce_for_root = 1\n''')
+(w/'faillock.conf').write_text('''# Lockout: 5 failures / 15 minutes, 30 minute unlock, including root\ndeny = 5\nfail_interval = 900\nunlock_time = 1800\neven_deny_root\nroot_unlock_time = 1800\nsilent\n''')
+print('Validated standard PAM stack; staged files created.')
+PY
+# Backups remain available even if an installation error occurs.
+rollback() {
+  rc=$?
+  trap - ERR
+  echo "Installation failed (status $rc); restoring PAM files from $BACKUP" >&2
+  for n in common-auth common-account common-password; do cp -a "$BACKUP/pam.d/$n" "/etc/pam.d/$n"; done
+  for n in pwquality.conf faillock.conf; do
+    if [[ -e "$BACKUP/security/$n" ]]; then cp -a "$BACKUP/security/$n" "/etc/security/$n"; else rm -f "/etc/security/$n"; fi
+  done
+  exit "$rc"
+}
+trap rollback ERR
+for n in common-auth common-account common-password; do
+  chown root:root "$WORK/$n"; chmod 644 "$WORK/$n"
+  cp -a "$WORK/$n" "/etc/pam.d/$n"
+done
+for n in pwquality.conf faillock.conf; do
+  chown root:root "$WORK/$n"; chmod 644 "$WORK/$n"
+  cp -a "$WORK/$n" "/etc/security/$n"
+done
+trap - ERR
+echo 'PAM password complexity, history, and root-inclusive lockout installed.'
+echo 'Session logging: existing pam_unix common-session rule found; check actual journal records.'
+echo 'IMPORTANT: Keep this admin session open. Test a NEW login before logging out.'
+echo "Backup available at: $BACKUP"
+echo 'Review: grep -nE "pam_(pwquality|pwhistory|faillock|unix)" /etc/pam.d/common-{auth,account,password,session}'
+echo 'Review logs: journalctl --since today | grep -Ei "session opened|accepted password|accepted publickey"'
