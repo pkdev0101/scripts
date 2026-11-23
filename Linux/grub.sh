@@ -1,104 +1,91 @@
+
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-GRUB_FILE=/etc/default/grub
-GRUB_CFG=/boot/grub/grub.cfg
-GRUB_USERS_FILE=/etc/grub.d/01_users
-STAMP=$(date +%Y%m%d-%H%M%S)
-BACKUP="$(mktemp -d "/root/grub-backup-${STAMP}-XXXXXXXX")"
-chmod 700 "$BACKUP"
+# Safe GRUB hardening for Linux Mint 21
+# No GRUB password required.
 
-if (( EUID != 0 )); then echo 'Run with sudo bash grub_hardening_complete.sh' >&2; exit 1; fi
-for cmd in python3 grub-mkpasswd-pbkdf2 grub-mkconfig; do
-  command -v "$cmd" >/dev/null || { echo "Missing $cmd" >&2; exit 1; }
-done
-[[ -f "$GRUB_FILE" && -d /etc/grub.d ]] || { echo 'GRUB configuration missing' >&2; exit 1; }
+if (( EUID != 0 )); then
+    echo "Please run with sudo."
+    exit 1
+fi
 
-cp -a "$GRUB_FILE" "$BACKUP/grub.default"
-if [[ -e "$GRUB_USERS_FILE" ]]; then cp -a "$GRUB_USERS_FILE" "$BACKUP/01_users"; else touch "$BACKUP/01_users.absent"; fi
-if [[ -f "$GRUB_CFG" ]]; then cp -a "$GRUB_CFG" "$BACKUP/grub.cfg"; fi
-printf 'Backup: %s\n' "$BACKUP"
+GRUB_FILE="/etc/default/grub"
+BACKUP="/etc/default/grub.backup.$(date +%Y%m%d-%H%M%S)"
 
-modified=0
-restore() {
-  echo 'Restoring GRUB files after failure...' >&2
-  cp -a "$BACKUP/grub.default" "$GRUB_FILE"
-  if [[ -e "$BACKUP/01_users" ]]; then cp -a "$BACKUP/01_users" "$GRUB_USERS_FILE"; else rm -f "$GRUB_USERS_FILE"; fi
-  if [[ -e "$BACKUP/grub.cfg" ]]; then cp -a "$BACKUP/grub.cfg" "$GRUB_CFG"; fi
+# Verify required files and commands
+[[ -f "$GRUB_FILE" ]] || {
+    echo "GRUB configuration not found."
+    exit 1
 }
-on_error() { local status=$?; trap - ERR; if (( modified )); then restore; fi; exit "$status"; }
-trap on_error ERR
 
-# Obtain hash without exposing the password as an argument or storing plaintext.
-echo 'Enter and confirm a new GRUB administrator password:'
-HASH_OUTPUT=$(grub-mkpasswd-pbkdf2)
-HASH=$(printf '%s\n' "$HASH_OUTPUT" | grep -oE 'grub\.pbkdf2\.sha512\.[^[:space:]]+' | tail -n 1)
-unset HASH_OUTPUT
-[[ -n "$HASH" ]] || { echo 'Unable to extract PBKDF2 hash' >&2; exit 1; }
+command -v update-grub >/dev/null || {
+    echo "update-grub not found."
+    exit 1
+}
 
-# Update only specified parameters, preserving other existing values.
-modified=1
+# Backup existing configuration
+cp -a "$GRUB_FILE" "$BACKUP"
+echo "Backup created: $BACKUP"
+
+# Only add a conservative kernel hardening parameter.
+# Preserve existing parameters.
 python3 - "$GRUB_FILE" <<'PY'
 from pathlib import Path
-import re,sys
-path=Path(sys.argv[1]); text=path.read_text()
-wanted={
- 'GRUB_CMDLINE_LINUX':['slab_nomerge','randomize_kstack_offset=on','noexec=off','debugfs=off','page_poison=1'],
- 'GRUB_CMDLINE_LINUX_DEFAULT':['quiet','splash','pti=on','seccomp=1'],
-}
-for key, additions in wanted.items():
-    pattern=re.compile(r'^\s*'+re.escape(key)+r'\s*=\s*"([^"]*)"\s*$',re.M)
-    matches=list(pattern.finditer(text))
-    if len(matches)>1: raise SystemExit(f'Duplicate {key}; refusing to edit')
-    current=matches[0].group(1).split() if matches else []
-    current=[x for x in current if x not in ({'pti=on','seccomp=1'} if key=='GRUB_CMDLINE_LINUX' else {'page_poison=1'})]
-    for value in additions:
-        if value not in current: current.append(value)
-    replacement=f'{key}="{" ".join(current)}"'
-    if matches: text=pattern.sub(lambda _:replacement,text,count=1)
-    else: text=text.rstrip('\n')+'\n'+replacement+'\n'
-# Prevent GRUB recovery menu entries; note this does not prevent alternate boot media.
-pattern=re.compile(r'^\s*GRUB_DISABLE_RECOVERY\s*=.*$',re.M)
-if len(pattern.findall(text))>1: raise SystemExit('Duplicate GRUB_DISABLE_RECOVERY')
-if pattern.search(text): text=pattern.sub('GRUB_DISABLE_RECOVERY="true"',text,count=1)
-else: text=text.rstrip('\n')+'\nGRUB_DISABLE_RECOVERY="true"\n'
+import re
+import sys
+
+path = Path(sys.argv[1])
+text = path.read_text()
+
+key = "GRUB_CMDLINE_LINUX_DEFAULT"
+pattern = re.compile(
+    r'^(\s*' + key + r'\s*=\s*)"([^"]*)"\s*$',
+    re.MULTILINE
+)
+
+matches = list(pattern.finditer(text))
+
+if len(matches) != 1:
+    raise SystemExit(
+        "Expected exactly one GRUB_CMDLINE_LINUX_DEFAULT entry."
+    )
+
+current = matches[0].group(2).split()
+
+# Enable kernel page-table isolation where supported.
+parameter = "pti=on"
+
+if not any(x == "pti=off" for x in current):
+    if parameter not in current:
+        current.append(parameter)
+
+replacement = f'{key}="{" ".join(current)}"'
+
+text = pattern.sub(
+    lambda _: replacement,
+    text,
+    count=1
+)
+
 path.write_text(text)
 PY
 
-# 01_users is sourced by grub-mkconfig; no plaintext password stored.
-cat > "$GRUB_USERS_FILE" <<EOF
-#!/bin/sh
-cat <<'GRUB_USERS_EOF'
-set superusers="grubadmin"
-password_pbkdf2 grubadmin $HASH
-GRUB_USERS_EOF
-EOF
-unset HASH
-chown root:root "$GRUB_USERS_FILE" "$GRUB_FILE"
-chmod 700 "$GRUB_USERS_FILE"
-chmod 644 "$GRUB_FILE"
+# Generate GRUB configuration
+if ! update-grub; then
+    echo "GRUB update failed."
+    echo "Restore backup if needed: $BACKUP"
+    exit 1
+fi
 
-# Verify before replacing grub.cfg. GRUB menu entries generated by grub-mkconfig
-# may require password for normal boot; inspect the output before reboot.
-TMP_CFG=$(mktemp /boot/grub/grub.cfg.new.XXXXXXXX)
-trap 'rm -f "${TMP_CFG:-}"' EXIT
-grub-mkconfig -o "$TMP_CFG"
-if ! grep -q 'password_pbkdf2 grubadmin' "$TMP_CFG" || ! grep -q 'set superusers=' "$TMP_CFG"; then
-  echo 'Generated GRUB configuration does not contain password protection' >&2
-  false
+# Validate generated configuration
+if ! grub-script-check /boot/grub/grub.cfg; then
+    echo "GRUB syntax validation failed."
+    echo "Review configuration before rebooting."
+    exit 1
 fi
-if ! grep -q '^menuentry ' "$TMP_CFG"; then
-  echo 'No boot menu entries found; refusing installation' >&2
-  false
-fi
-# Back up metadata and replace generated config only after validation.
-chown root:root "$TMP_CFG"
-chmod 600 "$TMP_CFG"
-mv -f "$TMP_CFG" "$GRUB_CFG"
-TMP_CFG=''
-trap - ERR
-modified=0
-printf '\nGRUB configuration generated successfully. Backup: %s\n' "$BACKUP"
-echo 'IMPORTANT: inspect /boot/grub/grub.cfg and confirm normal boot access before rebooting.'
-echo 'A GRUB password protects editing and command-line access; normal menu entries may also require authentication.'
-echo 'Reboot is required for new kernel parameters to take effect.'
+
+echo "GRUB configuration updated successfully."
+echo "No GRUB password was added."
+echo "Backup: $BACKUP"
+echo "Reboot is required for kernel parameter changes."
