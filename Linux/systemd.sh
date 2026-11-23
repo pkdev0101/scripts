@@ -1,4 +1,3 @@
-stemd_hardening.sh
 
 
 #!/usr/bin/env bash
