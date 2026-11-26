@@ -38,40 +38,107 @@ ssh_service=ssh
 if ! systemctl cat ssh.service >/dev/null 2>&1; then ssh_service=sshd; fi
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
-# Preserve original comments and conditional blocks. Refuse ambiguous includes.
-python3 - "$SSHD_CONFIG" "$stage/sshd_config" <<'PYCODE'
-import sys,re
-from pathlib import Path
-src,dst=map(Path,sys.argv[1:])
-settings=dict(line.split(None,1) for line in """Port 22
+# Import the supplied configuration verbatim.
+cat > "$stage/sshd_config" <<'SSHD_CONFIG_EOF'
+# This is the sshd server system-wide configuration file.  See
+# sshd_config(5) for more information.
+
+# This sshd was compiled with PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games
+
+# The strategy used for options in the default sshd_config shipped with
+# OpenSSH is to specify options with their default value where
+# possible, but leave them commented.  Uncommented options override the
+# default value.
+
+Include /etc/ssh/sshd_config.d/*.conf
+
+Port 22
+#AddressFamily any
+#ListenAddress 0.0.0.0
+#ListenAddress ::
+
+#HostKey /etc/ssh/ssh_host_rsa_key
+#HostKey /etc/ssh/ssh_host_ecdsa_key
+#HostKey /etc/ssh/ssh_host_ed25519_key
+
+# Ciphers and keying
+#RekeyLimit default none
+
 KexAlgorithms curve25519-sha256,curve25519-sha256@libssh.org,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group-exchange-sha256
 Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com,aes256-ctr,aes192-ctr,aes128-ctr
 MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com,umac-128-etm@openssh.com
 HostKeyAlgorithms ssh-ed25519,rsa-sha2-512,rsa-sha2-256
+
+# Logging
 SyslogFacility AUTH
 LogLevel VERBOSE
+
+# Authentication:
+
 LoginGraceTime 30s
 PermitRootLogin no
 StrictModes yes
 MaxAuthTries 3
 MaxSessions 4
+
 PubkeyAuthentication yes
 AuthenticationMethods publickey
+
+# Expect .ssh/authorized_keys2 to be disregarded by default in future.
 AuthorizedKeysFile .ssh/authorized_keys .ssh/authorized_keys2
+
+#AuthorizedPrincipalsFile none
+
+#AuthorizedKeysCommand none
+#AuthorizedKeysCommandUser nobody
+
+# For this to work you will also need host keys in /etc/ssh/ssh_known_hosts
 HostbasedAuthentication no
+# Change to yes if you don't trust ~/.ssh/known_hosts for
+# HostbasedAuthentication
+#IgnoreUserKnownHosts no
+# Don't read the user's ~/.rhosts and ~/.shosts files
 IgnoreRhosts yes
+
+# To disable tunneled clear text passwords, change to no here!
 PasswordAuthentication no
 PermitEmptyPasswords no
+
+# Change to yes to enable challenge-response passwords (beware issues with
+# some PAM modules and threads)
 KbdInteractiveAuthentication no
+
+# Kerberos options
 KerberosAuthentication no
+#KerberosOrLocalPasswd yes
+#KerberosTicketCleanup yes
+#KerberosGetAFSToken no
+
+# GSSAPI options
 GSSAPIAuthentication no
+#GSSAPICleanupCredentials yes
+#GSSAPIStrictAcceptorCheck yes
+#GSSAPIKeyExchange no
+
+# Set this to 'yes' to enable PAM authentication, account processing,
+# and session processing. If this is enabled, PAM authentication will
+# be allowed through the KbdInteractiveAuthentication and
+# PasswordAuthentication.  Depending on your PAM configuration,
+# PAM authentication via KbdInteractiveAuthentication may bypass
+# the setting of "PermitRootLogin without-password".
+# If you just want the PAM account and session checks to run without
+# PAM authentication, then enable this but set PasswordAuthentication
+# and KbdInteractiveAuthentication to 'no'.
 UsePAM yes
+
 AllowAgentForwarding no
 AllowTcpForwarding no
 AllowStreamLocalForwarding no
 GatewayPorts no
 X11Forwarding no
+#X11DisplayOffset 10
 X11UseLocalhost yes
+#PermitTTY yes
 PrintMotd no
 PrintLastLog yes
 TCPKeepAlive yes
@@ -80,28 +147,28 @@ Compression no
 ClientAliveInterval 600
 ClientAliveCountMax 1
 UseDNS no
+#PidFile /run/sshd.pid
 MaxStartups 10:30:60
-PermitTunnel no""".splitlines())
-lookup={k.lower():k for k in settings}; lookup['challengeresponseauthentication']='KbdInteractiveAuthentication'
-seen=set(); out=[]; conditional=False; include=[]
-for line in src.read_text().splitlines():
-    m=re.match(r'^\s*(#?)[ \t]*([A-Za-z][A-Za-z0-9]*)[ \t]+(.+)$',line)
-    if m and not m[1] and m[2].lower()=='match': conditional=True
-    if conditional: out.append(line); continue
-    if m and not m[1] and m[2].lower()=='include':
-        include.append(line); out.append('# Hardening: moved global include below managed settings: '+line); continue
-    k=lookup.get(m[2].lower()) if m else None
-    if not k: out.append(line); continue
-    desired=k+' '+settings[k]
-    if not m[1] and line.strip()!=desired: out.append('# '+line)
-    elif m[1]: out.append(line)
-    if k not in seen: out.append(desired); seen.add(k)
-    elif not m[1] and line.strip()==desired: out.append('# '+line)
-missing=[k+' '+v for k,v in settings.items() if k not in seen]
-idx=next((i for i,l in enumerate(out) if re.match(r'^\s*Match\s',l,re.I)),len(out))
-out[idx:idx]=['','# Additional hardening settings',*missing,*include,'']
-dst.write_text('\n'.join(out)+'\n')
-PYCODE
+PermitTunnel no
+#ChrootDirectory none
+#VersionAddendum none
+
+# no default banner path
+#Banner none
+
+# Allow client to pass locale environment variables
+AcceptEnv LANG LC_*
+
+# override default of no subsystems
+Subsystem	sftp	/usr/lib/openssh/sftp-server
+
+# Example of overriding settings on a per-user basis
+#Match User anoncvs
+#	X11Forwarding no
+#	AllowTcpForwarding no
+#	PermitTTY no
+#	ForceCommand cvs server
+SSHD_CONFIG_EOF
 mkdir -p /run/sshd
 "$SSHD_BIN" -t -f "$stage/sshd_config"
 effective=$("$SSHD_BIN" -T -f "$stage/sshd_config")
