@@ -14,7 +14,7 @@
 #   /var/tmp
 #     - stays persistent
 #     - root:root 1777
-#     - optional self-bind mount with noexec,nosuid,nodev
+#     - persistent fstab self-bind mount with noexec,nosuid,nodev
 #
 #   /dev/shm
 #     - tmpfs
@@ -57,8 +57,7 @@ BACKUP_DIR="/root/tmp-local-hardening-backup-$TIMESTAMP"
 TMP_SIZE="${TMP_SIZE:-1G}"
 SHM_SIZE="${SHM_SIZE:-512M}"
 
-# Set to "no" if you do not want a separate hardened bind mount for /var/tmp.
-HARDEN_VAR_TMP_MOUNT="${HARDEN_VAR_TMP_MOUNT:-yes}"
+VAR_TMP_LINE="/var/tmp /var/tmp none bind,noexec,nosuid,nodev 0 0"
 
 TMP_LINE="tmpfs   /tmp              tmpfs     defaults,noexec,nosuid,nodev,size=$TMP_SIZE,mode=1777   0 0"
 SHM_LINE="tmpfs   /dev/shm          tmpfs     defaults,noexec,nosuid,nodev,size=$SHM_SIZE,mode=1777   0 0"
@@ -191,12 +190,27 @@ verify_dir /sys/kernel/debug
 
 section "5. UPDATE /etc/fstab"
 
+# Do not replace an existing dedicated filesystem or unrelated bind mount.
+if ! awk '$1 !~ /^#/ && $2 == "/var/tmp" && ($1 != "/var/tmp" || $3 != "none" || $4 !~ /(^|,)bind(,|$)/) {bad=1} END {exit bad}' "$FSTAB"; then
+    echo "ERROR: Existing /var/tmp fstab entry is not a self-bind mount. Review manually."
+    exit 1
+fi
+if mountpoint -q /var/tmp; then
+    parent_source="$(findmnt -n -o SOURCE --target /var)"
+    tmp_source="$(findmnt -n -o SOURCE --mountpoint /var/tmp)"
+    if [[ "${tmp_source%%\[*}" != "${parent_source%%\[*}" ]]; then
+        echo "ERROR: /var/tmp is on a separate filesystem. Review manually."
+        exit 1
+    fi
+fi
+
 NEW_FSTAB="$(mktemp)"
 trap 'rm -f "$NEW_FSTAB"' EXIT
 
 # Preserve all unrelated entries.
 # Replace any existing entries for:
 #   /tmp
+#   /var/tmp
 #   /dev/shm
 #   /proc
 #   /sys/kernel/debug
@@ -205,11 +219,13 @@ trap 'rm -f "$NEW_FSTAB"' EXIT
 
 awk \
     -v tmp="$TMP_LINE" \
+    -v vartmp="$VAR_TMP_LINE" \
     -v shm="$SHM_LINE" \
     -v proc="$PROC_LINE" \
     -v debugfs="$DEBUGFS_LINE" '
 BEGIN {
     tmp_done=0
+    vartmp_done=0
     shm_done=0
     proc_done=0
     debug_done=0
@@ -224,6 +240,14 @@ $2 == "/tmp" {
     if (!tmp_done) {
         print tmp
         tmp_done=1
+    }
+    next
+}
+
+$2 == "/var/tmp" {
+    if (!vartmp_done) {
+        print vartmp
+        vartmp_done=1
     }
     next
 }
@@ -260,6 +284,9 @@ END {
     if (!tmp_done)
         print tmp
 
+    if (!vartmp_done)
+        print vartmp
+
     if (!shm_done)
         print shm
 
@@ -293,7 +320,7 @@ systemctl daemon-reload
 
 echo
 echo "Installed hardening entries:"
-grep -E '^[^#].*[[:space:]]/(tmp|dev/shm|proc|sys/kernel/debug)[[:space:]]' \
+grep -E '^[^#].*[[:space:]]/(tmp|var/tmp|dev/shm|proc|sys/kernel/debug)[[:space:]]' \
     "$FSTAB" || true
 
 
@@ -356,48 +383,36 @@ section "9. HARDEN /var/tmp"
 chown root:root /var/tmp
 chmod 1777 /var/tmp
 
-if [[ "$HARDEN_VAR_TMP_MOUNT" =~ ^([Yy][Ee][Ss]|[Yy]|1|true)$ ]]; then
-
-    cat > /etc/systemd/system/var-tmp-hardening.service <<'EOF'
-[Unit]
-Description=Apply security mount flags to /var/tmp
-After=local-fs.target
-Before=multi-user.target
-
-[Service]
-Type=oneshot
-RemainAfterExit=yes
-
-# Keep /var/tmp on its normal persistent filesystem, but create a separate
-# bind-mount view to which security options can be applied.
-ExecStart=/bin/mount --bind /var/tmp /var/tmp
-ExecStart=/bin/mount -o remount,bind,rw,nosuid,nodev,noexec /var/tmp
-ExecStart=/bin/chown root:root /var/tmp
-ExecStart=/bin/chmod 1777 /var/tmp
-
-ExecStop=/bin/umount /var/tmp
-
-[Install]
-WantedBy=multi-user.target
-EOF
-
-    chown root:root /etc/systemd/system/var-tmp-hardening.service
-    chmod 644 /etc/systemd/system/var-tmp-hardening.service
-
+# Retire the legacy service without invoking its ExecStop (which unmounts
+# /var/tmp). Disable future starts and remove its unit file after backup.
+LEGACY_UNIT=/etc/systemd/system/var-tmp-hardening.service
+if [[ -f "$LEGACY_UNIT" ]]; then
+    # Stop the oneshot service without unmounting the live filesystem.
+    mkdir -p /run/systemd/system/var-tmp-hardening.service.d
+    printf '[Service]\nExecStop=\n' > /run/systemd/system/var-tmp-hardening.service.d/99-fstab-migration.conf
     systemctl daemon-reload
-    systemctl enable var-tmp-hardening.service >/dev/null
-
-    if systemctl restart var-tmp-hardening.service; then
-        echo "/var/tmp hardened with nosuid,nodev,noexec."
-    else
-        echo "WARNING: Could not apply /var/tmp bind hardening."
-        systemctl status var-tmp-hardening.service --no-pager || true
-    fi
-
-else
-    echo "HARDEN_VAR_TMP_MOUNT=no"
-    echo "/var/tmp remains persistent with root:root mode 1777."
+    systemctl disable --now var-tmp-hardening.service
+    rm -f "$LEGACY_UNIT" /run/systemd/system/var-tmp-hardening.service.d/99-fstab-migration.conf
+    rmdir /run/systemd/system/var-tmp-hardening.service.d 2>/dev/null || true
+    systemctl daemon-reload
 fi
+
+if ! mountpoint -q /var/tmp; then
+    mount /var/tmp
+fi
+mount -o remount,bind,rw,noexec,nosuid,nodev /var/tmp
+chown root:root /var/tmp
+chmod 1777 /var/tmp
+
+# Verify the exact mountpoint, not the parent filesystem.
+VAR_TMP_OPTIONS="$(findmnt -n -o OPTIONS --mountpoint /var/tmp)"
+for flag in noexec nosuid nodev; do
+    if ! tr ',' '\n' <<< "$VAR_TMP_OPTIONS" | grep -Fxq "$flag"; then
+        echo "ERROR: /var/tmp is missing $flag. Review the mount and backup."
+        exit 1
+    fi
+done
+echo "/var/tmp hardened through /etc/fstab."
 
 
 # ------------------------------------------------------------
@@ -504,11 +519,11 @@ section "15. VERIFY /var/tmp"
 
 findmnt /var/tmp || true
 
-if [[ "$HARDEN_VAR_TMP_MOUNT" =~ ^([Yy][Ee][Ss]|[Yy]|1|true)$ ]]; then
-    verify_mount_option /var/tmp noexec
-    verify_mount_option /var/tmp nosuid
-    verify_mount_option /var/tmp nodev
-fi
+grep -E '^[^#]*[[:space:]]/var/tmp[[:space:]]' "$FSTAB"
+findmnt --mountpoint /var/tmp
+verify_mount_option /var/tmp noexec
+verify_mount_option /var/tmp nosuid
+verify_mount_option /var/tmp nodev
 
 verify_dir /var/tmp
 
@@ -586,6 +601,7 @@ section "20. FINAL SUMMARY"
 echo "Expected /etc/fstab entries:"
 echo
 echo "$TMP_LINE"
+echo "$VAR_TMP_LINE"
 echo "$SHM_LINE"
 echo "$PROC_LINE"
 echo "$DEBUGFS_LINE"
