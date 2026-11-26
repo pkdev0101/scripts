@@ -1,401 +1,128 @@
-# OPENSSH HARDENING — COMMANDS AND CONFIGS ONLY
+# This is the sshd server system-wide configuration file.  See
+# sshd_config(5) for more information.
 
-# ============================================================
-# 1. BACK UP SSH CONFIGURATION
-# ============================================================
+# This sshd was compiled with PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games
 
-sudo mkdir -p /var/backups/ssh-hardening-$(date +%Y%m%d-%H%M%S)
-sudo cp -a /etc/ssh /var/backups/ssh-hardening-$(date +%Y%m%d-%H%M%S)/
+# The strategy used for options in the default sshd_config shipped with
+# OpenSSH is to specify options with their default value where
+# possible, but leave them commented.  Uncommented options override the
+# default value.
 
-
-# ============================================================
-# 2. /etc/ssh/sshd_config — SETTINGS SET BY SCRIPT
-# ============================================================
-
-# Add/use these settings in /etc/ssh/sshd_config:
+Include /etc/ssh/sshd_config.d/*.conf
 
 Port 22
+#AddressFamily any
+#ListenAddress 0.0.0.0
+#ListenAddress ::
 
+#HostKey /etc/ssh/ssh_host_rsa_key
+#HostKey /etc/ssh/ssh_host_ecdsa_key
+#HostKey /etc/ssh/ssh_host_ed25519_key
+
+# Ciphers and keying
+#RekeyLimit default none
+
+KexAlgorithms curve25519-sha256,curve25519-sha256@libssh.org,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group-exchange-sha256
+Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com,aes256-ctr,aes192-ctr,aes128-ctr
+MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com,umac-128-etm@openssh.com
+HostKeyAlgorithms ssh-ed25519,rsa-sha2-512,rsa-sha2-256
+
+# Logging
+SyslogFacility AUTH
+LogLevel VERBOSE
+
+# Authentication:
+
+LoginGraceTime 30s
 PermitRootLogin no
+StrictModes yes
+MaxAuthTries 3
+MaxSessions 4
+
 PubkeyAuthentication yes
 AuthenticationMethods publickey
-AuthorizedKeysFile .ssh/authorized_keys
-PasswordAuthentication no
-KbdInteractiveAuthentication no
-ChallengeResponseAuthentication no
-PermitEmptyPasswords no
-PermitUserEnvironment no
-StrictModes yes
-UsePAM yes
 
-IgnoreRhosts yes
+# Expect .ssh/authorized_keys2 to be disregarded by default in future.
+AuthorizedKeysFile .ssh/authorized_keys .ssh/authorized_keys2
+
+#AuthorizedPrincipalsFile none
+
+#AuthorizedKeysCommand none
+#AuthorizedKeysCommandUser nobody
+
+# For this to work you will also need host keys in /etc/ssh/ssh_known_hosts
 HostbasedAuthentication no
+# Change to yes if you don't trust ~/.ssh/known_hosts for
+# HostbasedAuthentication
+#IgnoreUserKnownHosts no
+# Don't read the user's ~/.rhosts and ~/.shosts files
+IgnoreRhosts yes
 
-LoginGraceTime 60
-MaxAuthTries 4
-MaxSessions 4
-MaxStartups 10:30:60
+# To disable tunneled clear text passwords, change to no here!
+PasswordAuthentication no
+PermitEmptyPasswords no
 
-ClientAliveInterval 600
-ClientAliveCountMax 1
+# Change to yes to enable challenge-response passwords (beware issues with
+# some PAM modules and threads)
+KbdInteractiveAuthentication no
+
+# Kerberos options
+KerberosAuthentication no
+#KerberosOrLocalPasswd yes
+#KerberosTicketCleanup yes
+#KerberosGetAFSToken no
+
+# GSSAPI options
+GSSAPIAuthentication no
+#GSSAPICleanupCredentials yes
+#GSSAPIStrictAcceptorCheck yes
+#GSSAPIKeyExchange no
+
+# Set this to 'yes' to enable PAM authentication, account processing,
+# and session processing. If this is enabled, PAM authentication will
+# be allowed through the KbdInteractiveAuthentication and
+# PasswordAuthentication.  Depending on your PAM configuration,
+# PAM authentication via KbdInteractiveAuthentication may bypass
+# the setting of "PermitRootLogin without-password".
+# If you just want the PAM account and session checks to run without
+# PAM authentication, then enable this but set PasswordAuthentication
+# and KbdInteractiveAuthentication to 'no'.
+UsePAM yes
 
 AllowAgentForwarding no
 AllowTcpForwarding no
 AllowStreamLocalForwarding no
 GatewayPorts no
 X11Forwarding no
+#X11DisplayOffset 10
 X11UseLocalhost yes
-PermitTunnel no
-
-KexAlgorithms curve25519-sha256,curve25519-sha256@libssh.org,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group-exchange-sha256
-
-Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com,aes256-ctr,aes192-ctr,aes128-ctr
-
-MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com,umac-128-etm@openssh.com
-
-HostKeyAlgorithms ssh-ed25519,rsa-sha2-512,rsa-sha2-256
-
-Compression no
-UseDNS no
+#PermitTTY yes
+PrintMotd no
 PrintLastLog yes
-LogLevel VERBOSE
-
-
-# ============================================================
-# 3. OPTIONAL BANNER CHANGE
-# ============================================================
-
-# If choosing to disable the SSH banner:
-
-Banner none
-
-
-# ============================================================
-# 4. SSH SERVER CONFIG/DIRECTORY PERMISSIONS
-# ============================================================
-
-sudo chown root:root /etc/ssh
-sudo chmod 755 /etc/ssh
-
-sudo chown root:root /etc/ssh/sshd_config
-sudo chmod 600 /etc/ssh/sshd_config
-
-if [ -d /etc/ssh/sshd_config.d ]; then
-    sudo chown root:root /etc/ssh/sshd_config.d
-    sudo chmod 755 /etc/ssh/sshd_config.d
-    sudo find /etc/ssh/sshd_config.d -maxdepth 1 -type f -name '*.conf' \
-        -exec chown root:root {} + \
-        -exec chmod 600 {} +
-fi
-
-
-# ============================================================
-# 5. SSH HOST KEY PERMISSIONS
-# ============================================================
-
-sudo find /etc/ssh \
-    -maxdepth 1 \
-    -type f \
-    -name 'ssh_host_*_key' \
-    ! -name '*.pub' \
-    -exec chown root:root {} + \
-    -exec chmod 600 {} +
-
-sudo find /etc/ssh \
-    -maxdepth 1 \
-    -type f \
-    \( -name 'ssh_host_*_key.pub' -o -name 'ssh_host_*-cert.pub' \) \
-    -exec chown root:root {} + \
-    -exec chmod 644 {} +
-
-
-# ============================================================
-# 6. REMOVE WEAK DIFFIE-HELLMAN MODULI
-# ============================================================
-
-sudo cp -a /etc/ssh/moduli /etc/ssh/moduli.backup
-
-sudo awk '$1 ~ /^#/ || $5 >= 3071 { print }' \
-    /etc/ssh/moduli > /tmp/ssh_moduli_hardened
-
-sudo install \
-    --owner=root \
-    --group=root \
-    --mode=600 \
-    /tmp/ssh_moduli_hardened \
-    /etc/ssh/moduli
-
-sudo rm -f /tmp/ssh_moduli_hardened
-
-
-# ============================================================
-# 7. SSH CLIENT CONFIG PERMISSIONS
-# ============================================================
-
-if [ -f /etc/ssh/ssh_config ]; then
-    sudo chown root:root /etc/ssh/ssh_config
-    sudo chmod 644 /etc/ssh/ssh_config
-fi
-
-if [ -d /etc/ssh/ssh_config.d ]; then
-    sudo chown root:root /etc/ssh/ssh_config.d
-    sudo chmod 755 /etc/ssh/ssh_config.d
-
-    sudo find /etc/ssh/ssh_config.d \
-        -maxdepth 1 \
-        -type f \
-        -name '*.conf' \
-        -exec chown root:root {} + \
-        -exec chmod 644 {} +
-fi
-
-
-# ============================================================
-# 8. SSH PAM CONFIG PERMISSIONS
-# ============================================================
-
-if [ -f /etc/pam.d/sshd ]; then
-    sudo chown root:root /etc/pam.d/sshd
-    sudo chmod 644 /etc/pam.d/sshd
-fi
-
-
-# ============================================================
-# 9. UPDATE OPENSSH — DEBIAN/UBUNTU
-# ============================================================
-
-sudo apt-mark unhold openssh-server openssh-client openssh-sftp-server 2>/dev/null || true
-
-echo "openssh-server install" | sudo dpkg --set-selections
-echo "openssh-client install" | sudo dpkg --set-selections
-echo "openssh-sftp-server install" | sudo dpkg --set-selections
-
-sudo apt-get update
-
-sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --only-upgrade \
-    openssh-server \
-    openssh-client \
-    openssh-sftp-server
-
-
-# ============================================================
-# 10. SYSTEMD SSH OVERRIDE PERMISSIONS
-# ============================================================
-
-for dir in \
-    /etc/systemd/system/ssh.service.d \
-    /etc/systemd/system/sshd.service.d
-do
-    if [ -d "$dir" ]; then
-        sudo chown root:root "$dir"
-        sudo chmod 755 "$dir"
-
-        sudo find "$dir" \
-            -maxdepth 1 \
-            -type f \
-            -name '*.conf' \
-            -exec chown root:root {} + \
-            -exec chmod 644 {} +
-    fi
-done
-
-
-# ============================================================
-# 11. USER SSH DIRECTORY / KEY PERMISSIONS
-# ============================================================
-
-# Replace USERNAME and HOME_DIRECTORY for a specific user.
-
-USERNAME="username"
-HOME_DIRECTORY="/home/$USERNAME"
-
-sudo chmod go-w "$HOME_DIRECTORY"
-
-sudo chown "$USERNAME:$(id -gn "$USERNAME")" "$HOME_DIRECTORY/.ssh"
-sudo chmod 700 "$HOME_DIRECTORY/.ssh"
-
-sudo find "$HOME_DIRECTORY/.ssh" -xdev -type d \
-    -exec chown "$USERNAME:$(id -gn "$USERNAME")" {} + \
-    -exec chmod 700 {} +
-
-sudo find "$HOME_DIRECTORY/.ssh" -xdev -type f \
-    -exec chown "$USERNAME:$(id -gn "$USERNAME")" {} + \
-    -exec chmod 600 {} +
-
-sudo find "$HOME_DIRECTORY/.ssh" \
-    -maxdepth 1 \
-    -type f \
-    -name 'id_*.pub' \
-    -exec chmod 644 {} +
-
-sudo find "$HOME_DIRECTORY/.ssh" \
-    -maxdepth 1 \
-    -type f \
-    \( -name '*-cert.pub' -o -name 'ssh_ca' \) \
-    -exec chmod 600 {} +
-
-
-# ============================================================
-# 12. GENERATE ED25519 KEY FOR A USER
-# ============================================================
-
-USERNAME="username"
-HOME_DIRECTORY="/home/$USERNAME"
-
-sudo install -d \
-    --owner="$USERNAME" \
-    --group="$(id -gn "$USERNAME")" \
-    --mode=700 \
-    "$HOME_DIRECTORY/.ssh"
-
-sudo -u "$USERNAME" ssh-keygen \
-    -t ed25519 \
-    -N '' \
-    -f "$HOME_DIRECTORY/.ssh/id_ed25519"
-
-sudo cp \
-    "$HOME_DIRECTORY/.ssh/id_ed25519.pub" \
-    "$HOME_DIRECTORY/.ssh/authorized_keys"
-
-sudo chown "$USERNAME:$(id -gn "$USERNAME")" \
-    "$HOME_DIRECTORY/.ssh/authorized_keys"
-
-sudo chmod 700 "$HOME_DIRECTORY/.ssh"
-sudo chmod 600 "$HOME_DIRECTORY/.ssh/id_ed25519"
-sudo chmod 644 "$HOME_DIRECTORY/.ssh/id_ed25519.pub"
-sudo chmod 600 "$HOME_DIRECTORY/.ssh/authorized_keys"
-
-
-# ============================================================
-# 13. LEGACY USER FILE PERMISSIONS
-# ============================================================
-
-# If these files exist for a user:
-
-sudo chmod 600 /home/USERNAME/.rhosts
-sudo chmod 600 /home/USERNAME/.shosts
-sudo chmod 600 /home/USERNAME/.netrc
-
-
-# ============================================================
-# 14. REMOVE ROOT INBOUND SSH AUTHORIZATION
-# ============================================================
-
-sudo rm -f \
-    /root/.ssh/authorized_keys \
-    /root/.ssh/authorized_keys2 \
-    /root/.ssh/authorized_principals \
-    /root/.ssh/authorized_principals*
-
-sudo chown root:root /root/.ssh
-sudo chmod 700 /root/.ssh
-
-
-# ============================================================
-# 15. UFW FIREWALL CONFIG
-# ============================================================
-
-sudo ufw default deny incoming
-sudo ufw default allow outgoing
-
-sudo ufw allow 22/tcp
-sudo ufw limit 22/tcp
-
-sudo ufw --force enable
-
-
-# ============================================================
-# 16. FAIL2BAN INSTALL
-# ============================================================
-
-sudo apt-get install -y fail2ban
-
-
-# ============================================================
-# 17. /etc/fail2ban/jail.d/sshd-hardening.local
-# ============================================================
-
-sudo tee /etc/fail2ban/jail.d/sshd-hardening.local > /dev/null <<'EOF'
-[sshd]
-enabled  = true
-port     = 22
-backend  = systemd
-maxretry = 4
-findtime = 600
-bantime  = 3600
-EOF
-
-sudo chown root:root /etc/fail2ban/jail.d/sshd-hardening.local
-sudo chmod 600 /etc/fail2ban/jail.d/sshd-hardening.local
-
-sudo systemctl enable --now fail2ban
-sudo systemctl restart fail2ban
-
-
-# ============================================================
-# 18. VALIDATE SSH CONFIG
-# ============================================================
-
-sudo sshd -t -f /etc/ssh/sshd_config
-
-
-# ============================================================
-# 19. CHECK EFFECTIVE SSH CONFIG
-# ============================================================
-
-sudo sshd -T -f /etc/ssh/sshd_config | grep -E \
-'^(port|permitrootlogin|pubkeyauthentication|authenticationmethods|authorizedkeysfile|passwordauthentication|kbdinteractiveauthentication|permitemptypasswords|permituserenvironment|strictmodes|usepam|ignorerhosts|hostbasedauthentication|logingracetime|maxauthtries|maxsessions|maxstartups|clientaliveinterval|clientalivecountmax|allowagentforwarding|allowtcpforwarding|allowstreamlocalforwarding|gatewayports|x11forwarding|permitunnel|compression|usedns|printlastlog|loglevel|kexalgorithms|ciphers|macs|hostkeyalgorithms|banner) '
-
-
-# ============================================================
-# 20. RELOAD / RESTART SSH
-# ============================================================
-
-sudo systemctl reload ssh || sudo systemctl restart ssh
-
-# RHEL/Fedora/CentOS:
-# sudo systemctl reload sshd || sudo systemctl restart sshd
-
-
-# ============================================================
-# 21. CHECK SSH STATUS / PORT
-# ============================================================
-
-sudo systemctl status ssh --no-pager
-
-sudo ss -lntp | grep ':22'
-
-sudo sshd -T | grep '^port '
-
-
-# ============================================================
-# 22. CHECK FIREWALL
-# ============================================================
-
-sudo ufw status verbose
-
-
-# ============================================================
-# 23. CHECK FAIL2BAN
-# ============================================================
-
-sudo fail2ban-client status sshd
-
-
-# ============================================================
-# 24. CHECK OPENSSH VERSION
-# ============================================================
-
-ssh -V
-
-
-# ============================================================
-# 25. TEST SSH CONFIG + LOCAL KEY LOGIN
-# ============================================================
-
-sudo sshd -t
-
-# Replace USERNAME:
-ssh -o IdentitiesOnly=yes \
-    -i /home/USERNAME/.ssh/id_ed25519 \
-    USERNAME@localhost
+TCPKeepAlive yes
+PermitUserEnvironment no
+Compression no
+ClientAliveInterval 600
+ClientAliveCountMax 1
+UseDNS no
+#PidFile /run/sshd.pid
+MaxStartups 10:30:60
+PermitTunnel no
+#ChrootDirectory none
+#VersionAddendum none
+
+# no default banner path
+#Banner none
+
+# Allow client to pass locale environment variables
+AcceptEnv LANG LC_*
+
+# override default of no subsystems
+Subsystem	sftp	/usr/lib/openssh/sftp-server
+
+# Example of overriding settings on a per-user basis
+#Match User anoncvs
+#	X11Forwarding no
+#	AllowTcpForwarding no
+#	PermitTTY no
+#	ForceCommand cvs server
