@@ -48,7 +48,7 @@ package_for_file() {
 # Standard locations systemd itself reads unit files from. Anything real
 # living outside these (e.g. /tmp, /dev/shm, a user's home) is not a place
 # systemd is ever supposed to load a unit from.
-STANDARD_UNIT_DIRS_RAW=(/etc/systemd/system /usr/lib/systemd/system /lib/systemd/system /run/systemd/system)
+STANDARD_UNIT_DIRS_RAW=(/etc/systemd/system /usr/lib/systemd/system /lib/systemd/system /run/systemd/system /run/systemd/transient /run/systemd/generator /run/systemd/generator.early /run/systemd/generator.late /usr/local/lib/systemd/system)
 declare -A STANDARD_UNIT_DIRS_REAL=()
 for d in "${STANDARD_UNIT_DIRS_RAW[@]}"; do
     [ -d "$d" ] || continue
@@ -73,8 +73,37 @@ echo "======================"
 
 echo
 echo "======================"
-echo "Enabled service units (for reference)"
-systemctl list-unit-files --type=service --no-legend --no-pager 2>/dev/null | awk '$2 == "enabled" {print}' | sort
+echo "COMPLETE SYSTEM SERVICE AND TIMER INVENTORY"
+
+inventory() {
+    echo
+    echo "--- $1 ---"
+    shift
+    if ! "$@"; then
+        echo "WARNING: inventory command failed; results may be incomplete."
+    fi
+}
+
+inventory "All installed service files (all enablement states)" systemctl list-unit-files --type=service --no-pager --full
+inventory "All loaded services (all runtime states)" systemctl list-units --type=service --all --no-pager --full
+inventory "Running services" systemctl list-units --type=service --state=running --no-pager --full
+inventory "Failed services" systemctl list-units --type=service --state=failed --no-pager --full
+inventory "All installed timer files" systemctl list-unit-files --type=timer --no-pager --full
+inventory "All loaded timers" systemctl list-units --type=timer --all --no-pager --full
+inventory "Timer schedules and triggered units" systemctl list-timers --all --no-pager --full
+inventory "Global user service and timer files" systemctl --global list-unit-files --type=service,timer --no-pager --full
+
+# Include user unit files on disk, including users without a running manager.
+echo
+echo "--- Per-user service and timer files (on disk) ---"
+while IFS=: read -r account _ uid gid gecos home shell; do
+    [[ -d "$home" ]] || continue
+    for dir in "$home/.config/systemd/user" "$home/.local/share/systemd/user" "/run/user/$uid/systemd/user"; do
+        [[ -d "$dir" ]] || continue
+        echo "User: $account | $dir"
+        find "$dir" \( -type f -o -type l \) \( -name '*.service' -o -name '*.timer' -o -name '*.conf' \) -printf '%p -> %l\n' 2>/dev/null
+    done
+done < /etc/passwd
 
 # ----------------------------------------------------------------------
 # 1. Local/runtime unit files with no owning package
@@ -282,9 +311,11 @@ BAR="=============================================================="
 echo
 echo "$BAR"
 if [ "$CRIT_TOTAL" -eq 0 ] && [ "$WARN_TOTAL" -eq 0 ]; then
-    printf '  %sNo systemd backdoor indicators found.%s\n' "$YELLOW" "$RESET"
+    printf '  %sNo indicators found by these checks (not proof of a clean system).%s\n' "$YELLOW" "$RESET"
 else
     printf '  %s/!\\ %d CRITICAL, %d WARNING finding(s) - review above /!\\%s\n' "$RED" "$CRIT_TOTAL" "$WARN_TOTAL" "$RESET"
 fi
 echo "$BAR"
-echo "Review each section above for details. This script made no changes."
+echo "Review each section above for details. Findings are indicators, not proof of compromise."
+echo "User unit inventory is on-disk only; per-user runtime managers and custom unit paths may not be covered."
+echo "This script made no changes."
