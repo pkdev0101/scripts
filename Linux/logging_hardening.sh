@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 #
-# logging_harden_ubuntu_mint.sh
+# logging_harden_debian_ubuntu_mint.sh
 #
 # Logging and audit hardening for:
+#   - Debian 12 (Bookworm)
 #   - Ubuntu 22.04 LTS
 #   - Ubuntu 24.04 LTS
 #   - Linux Mint 21.x
@@ -18,7 +19,7 @@
 #   - configuration validation and helper commands
 #
 # Usage:
-#   sudo ./logging_harden_ubuntu_mint.sh
+#   sudo ./logging_harden_debian_ubuntu_mint.sh
 #
 
 set -Eeuo pipefail
@@ -126,6 +127,9 @@ success "Detected OS: ${PRETTY_NAME:-unknown}"
 SUPPORTED=0
 
 case "${ID:-}" in
+    debian)
+        [[ "${VERSION_ID:-}" == "12" ]] && SUPPORTED=1
+        ;;
     ubuntu)
         case "${VERSION_ID:-}" in
             22.04|24.04)
@@ -143,7 +147,7 @@ case "${ID:-}" in
 esac
 
 if [[ "$SUPPORTED" -ne 1 ]]; then
-    die "Supported targets are Ubuntu 22.04/24.04 and Linux Mint 21.x/22.x."
+    die "Supported targets are Debian 12, Ubuntu 22.04/24.04 and Linux Mint 21.x/22.x."
 fi
 
 ARCH="$(uname -m)"
@@ -168,9 +172,17 @@ if apt-cache show audispd-plugins >/dev/null 2>&1; then
     PACKAGES+=(audispd-plugins)
 fi
 
-apt-get install -y "${PACKAGES[@]}"
+apt-get install -y --no-install-recommends "${PACKAGES[@]}"
 
 success "Required packages installed"
+
+# Debian normally runs rsyslog as root; Ubuntu commonly uses syslog.
+LOG_OWNER=root
+if [[ "$ID" != debian ]] && getent passwd syslog >/dev/null; then
+    LOG_OWNER=syslog
+fi
+getent group adm >/dev/null || die "Required adm group missing."
+
 
 # ==============================================================================
 # 3. BACKUP CURRENT CONFIGURATION
@@ -233,8 +245,8 @@ TMP_RULES="$(mktemp)"
 trap 'rm -f "$TMP_RULES"' EXIT
 
 cat > "$TMP_RULES" <<'RULES'
-# Security hardening rules for Ubuntu / Linux Mint.
-# Managed by logging_harden_ubuntu_mint.sh
+# Security hardening rules for Debian / Ubuntu / Linux Mint.
+# Managed by logging_harden_debian_ubuntu_mint.sh
 
 # Kernel audit backlog.
 -b 8192
@@ -300,6 +312,23 @@ append_watch_if_exists() {
     fi
 }
 
+# Remove static watch rules for paths absent on this installation.
+FILTERED_RULES="$(mktemp)"
+while IFS= read -r line; do
+    if [[ "$line" == '-w '* ]]; then
+        read -r flag path rest <<< "$line"
+        if [[ ! -e "$path" ]]; then
+            info "Skipping missing audit path: $path"
+            continue
+        fi
+    fi
+    printf '%s\n' "$line" >> "$FILTERED_RULES"
+done < "$TMP_RULES"
+cat "$FILTERED_RULES" > "$TMP_RULES"
+rm -f "$FILTERED_RULES"
+
+append_watch_if_exists /etc/network/interfaces wa network_config
+append_watch_if_exists /etc/network/interfaces.d wa network_config
 append_watch_if_exists /etc/ssh/sshd_config.d wa sshd_config
 append_watch_if_exists /etc/NetworkManager wa network_config
 append_watch_if_exists /etc/systemd/network wa network_config
@@ -341,6 +370,8 @@ systemctl enable auditd >/dev/null
 # auditd has special service-control behavior on Debian/Ubuntu. Starting through
 # systemd is supported; rule loading is handled with augenrules.
 systemctl start auditd
+# Ask auditd to reread auditd.conf without stopping the service.
+auditctl --signal reload
 
 AUDIT_ENABLED_STATE="$(
     auditctl -s 2>/dev/null |
@@ -352,7 +383,7 @@ if [[ "$AUDIT_ENABLED_STATE" == "2" ]]; then
     warn "New persistent rules were saved but cannot be loaded until the next reboot."
 else
     if augenrules --check >/dev/null 2>&1; then
-        success "Audit rule syntax/check passed"
+        success "Compiled audit rules are up to date"
     else
         warn "augenrules --check reported that compiled rules need updating; loading them now."
     fi
@@ -377,13 +408,8 @@ success "auditd is active"
 section "7. HARDENING RSYSLOG"
 
 cat > "$RSYSLOG_CONF" <<'RSYSLOG'
-# Security logging for Ubuntu / Linux Mint.
-# Managed by logging_harden_ubuntu_mint.sh
-
-# Restrictive defaults for files created by rules below.
-$FileCreateMode 0640
-$DirCreateMode 0750
-$Umask 0027
+# Security logging for Debian / Ubuntu / Linux Mint.
+# Managed by logging_harden_debian_ubuntu_mint.sh
 
 # Create a dedicated security event stream.
 auth,authpriv.*                         /var/log/security.log
@@ -397,7 +423,7 @@ chown root:root "$RSYSLOG_CONF"
 # Ubuntu/Mint use auth.log, kern.log and syslog; they do not normally use the
 # RHEL-family /var/log/secure path from the original script.
 touch "$SECURITY_LOG"
-chown syslog:adm "$SECURITY_LOG"
+chown "$LOG_OWNER:adm" "$SECURITY_LOG"
 chmod 0640 "$SECURITY_LOG"
 
 # Validate rsyslog before restart.
@@ -473,7 +499,7 @@ for file in \
     /var/log/security.log
 do
     if [[ -f "$file" ]]; then
-        chown syslog:adm "$file" 2>/dev/null || chown root:adm "$file"
+        chown "$LOG_OWNER:adm" "$file"
         chmod 0640 "$file"
         success "Restricted: $file"
     fi
@@ -507,7 +533,7 @@ success "Log permissions hardened"
 
 section "10. CONFIGURING LOG ROTATION"
 
-cat > "$LOGROTATE_CONF" <<'LOGROTATE'
+cat > "$LOGROTATE_CONF" <<LOGROTATE
 /var/log/security.log {
     daily
     rotate 30
@@ -515,8 +541,8 @@ cat > "$LOGROTATE_CONF" <<'LOGROTATE'
     delaycompress
     missingok
     notifempty
-    su syslog adm
-    create 0640 syslog adm
+    su root adm
+    create 0640 ${LOG_OWNER} adm
     sharedscripts
     postrotate
         /usr/lib/rsyslog/rsyslog-rotate >/dev/null 2>&1 || systemctl kill -s HUP rsyslog >/dev/null 2>&1 || true
@@ -651,7 +677,7 @@ else
     FAILED=1
 fi
 
-if auditctl -l 2>/dev/null | grep -qE 'identity|sudoers|privileged_exec|network_config'; then
+if auditctl -l 2>/dev/null | grep -E 'identity|sudoers|privileged_exec|network_config' >/dev/null; then
     success "Expected audit rules are active"
 else
     if [[ "$AUDIT_ENABLED_STATE" == "2" ]]; then
@@ -663,11 +689,12 @@ else
     fi
 fi
 
-logger -p auth.notice -t logging-hardening-test "logging hardening validation event"
+TEST_EVENT="logging hardening validation event $STAMP $$"
+logger -p auth.notice -t logging-hardening-test "$TEST_EVENT"
 
 sleep 1
 
-if grep -q "logging hardening validation event" "$SECURITY_LOG" 2>/dev/null; then
+if grep -Fq "$TEST_EVENT" "$SECURITY_LOG" 2>/dev/null; then
     success "rsyslog security.log test passed"
 else
     warn "Test event was not immediately visible in $SECURITY_LOG."
