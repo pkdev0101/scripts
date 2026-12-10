@@ -1,5 +1,7 @@
 #!/bin/bash
 
+umask 077
+
 # Simple Linux permissions hardening script
 # Run with:
 #   sudo bash simple_secure_permissions.sh
@@ -14,7 +16,7 @@ else
     RESET=""
 fi
 
-ERRLOG="/tmp/perms-sh-errors-$(date +%Y%m%d-%H%M%S).log"
+ERRLOG=$(mktemp /tmp/perms-sh-errors-XXXXXXXX.log) || exit 1
 
 # On any error, log it and open an interactive shell in this window
 # instead of letting the script exit - which would otherwise close the
@@ -24,8 +26,8 @@ drop_to_shell() {
     printf '%s | %s\n' "$(date '+%F %T')" "$msg" >> "$ERRLOG"
     printf '%s\n' "${RED}${msg}${RESET}" >&2
     echo "Full error log: $ERRLOG" >&2
-    echo "Dropping to an interactive shell so this window stays open - type 'exit' to close it." >&2
-    exec bash --norc -i
+    echo "Stopping after unexpected error." >&2
+    exit 1
 }
 
 on_error() {
@@ -42,27 +44,50 @@ fi
 
 echo "Creating a backup of important files..."
 BACKUP="/var/backups/permissions-$(date +%Y%m%d-%H%M%S)"
-mkdir -p "$BACKUP"
+BACKUP=$(mktemp -d "${BACKUP}-XXXXXXXX") || exit 1
+chmod 700 "$BACKUP"
 
 CHANGELOG="$BACKUP/permission-changes.log"
 : > "$CHANGELOG"
 
 # Apply owner/mode to $1, only touching disk and logging if something
 # actually changed. Records before/after state to $CHANGELOG.
+PERMISSION_FAILURES=0
+permission_warning() {
+    printf '%s\n' "$*" >&2
+    printf '%s | %s\n' "$(date '+%F %T')" "$*" >> "$ERRLOG"
+    PERMISSION_FAILURES=$((PERMISSION_FAILURES + 1))
+}
+
 secure_path() {
     local path="$1" owner="$2" mode="$3"
     [[ -e "$path" ]] || return 0
-
-    local before after
-    before=$(stat -c '%U:%G %a' "$path" 2>/dev/null)
-    chown "$owner" "$path"
-    chmod "$mode" "$path"
-    after=$(stat -c '%U:%G %a' "$path" 2>/dev/null)
-
+    local user="${owner%%:*}" group="${owner#*:}" before after detail
+    if ! getent passwd "$user" >/dev/null || ! getent group "$group" >/dev/null; then
+        permission_warning "[WARNING] Skipping $path: missing owner/group $owner"
+        return 0
+    fi
+    if ! before=$(stat -Lc '%U:%G %a' -- "$path" 2>&1); then
+        permission_warning "[ERROR] stat $path: $before"
+        return 0
+    fi
+    if [[ "$before" == "$owner $mode" ]]; then return 0; fi
+    if ! detail=$(chown -- "$owner" "$path" 2>&1); then
+        permission_warning "[ERROR] chown $owner $path: $detail"
+        return 0
+    fi
+    if ! detail=$(chmod -- "$mode" "$path" 2>&1); then
+        permission_warning "[ERROR] chmod $mode $path: $detail (ownership may have changed)"
+    fi
+    if ! after=$(stat -Lc '%U:%G %a' -- "$path" 2>&1); then
+        permission_warning "[ERROR] stat $path: $after"
+        return 0
+    fi
     if [[ "$before" != "$after" ]]; then
         echo "  $path: $before -> $after"
         printf '%s | %s | before=%s | after=%s\n' "$(date '+%F %T')" "$path" "$before" "$after" >> "$CHANGELOG"
     fi
+    return 0
 }
 
 for file in \
@@ -105,7 +130,7 @@ for file in \
     /etc/environment
 do
     if [[ -f "$file" ]]; then
-        cp -a "$file" "$BACKUP/"
+        cp -a --parents "$file" "$BACKUP/"
     fi
 done
 
@@ -144,7 +169,7 @@ echo "Securing SSH configuration"
 secure_path /etc/ssh/sshd_config root:root 600
 
 echo "Securing SSH configuration drop-in directory"
-secure_path /etc/ssh/sshd_config.d root:root 600
+secure_path /etc/ssh/sshd_config.d root:root 700
 
 echo "Securing SSH systemd service unit"
 secure_path /usr/lib/systemd/system/ssh.service root:root 644
@@ -272,7 +297,7 @@ secure_path /etc/apparmor root:root 755
 secure_path /etc/apparmor.d root:root 755
 
 echo "Securing the snakeoil certificate"
-secure_path /etc/ssl/certs/ssl-cert-snakeoil.pem root:root 640
+secure_path /etc/ssl/certs/ssl-cert-snakeoil.pem root:root 644
 
 echo "Securing the snakeoil private key"
 if [[ -f /etc/ssl/private/ssl-cert-snakeoil.key ]]; then
@@ -345,7 +370,7 @@ echo "Checking for executable files not owned by root"
 FOUND_NONROOT_EXEC=$(find /bin /sbin /usr/bin /usr/sbin /usr/local/sbin \
     -xdev -type f ! -user root \
     -exec stat -c "%n %U:%G %a" {} \; 2>/dev/null) || true
-[ -n "$FOUND_NONROOT_EXEC" ] && echo "$FOUND_NONROOT_EXEC"
+if [[ -n "$FOUND_NONROOT_EXEC" ]]; then echo "$FOUND_NONROOT_EXEC"; fi
 
 echo "Checking system directories for files owned by non-system (regular login) users"
 echo "(a human-owned file under /etc, /bin, /usr, /lib, /boot, /opt or /root often means"
@@ -355,7 +380,7 @@ UID_MIN=${UID_MIN:-1000}
 FOUND_NONSYSTEM_OWNER=$(find /etc /bin /sbin /usr /lib /lib64 /boot /opt /root \
     -xdev -type f -uid "+$((UID_MIN - 1))" ! -uid 65534 \
     -printf '%TY-%Tm-%Td %TH:%TM  %-10u  %m  %p\n' 2>/dev/null | sort) || true
-[ -n "$FOUND_NONSYSTEM_OWNER" ] && echo "$FOUND_NONSYSTEM_OWNER"
+if [[ -n "$FOUND_NONSYSTEM_OWNER" ]]; then echo "$FOUND_NONSYSTEM_OWNER"; fi
 
 # Ignore reviewed findings only while path, owner, group and mode match exactly.
 # Keep changed ownership/permissions and unlisted paths visible for review.
@@ -436,14 +461,14 @@ echo "Checking for executable files writable by group or others"
 FOUND_WRITABLE_EXEC=$(find /bin /sbin /usr/bin /usr/sbin /usr/local/sbin \
     -xdev -type f -perm /022 \
     -exec stat -c "%n %U:%G %a" {} \; 2>/dev/null) || true
-[ -n "$FOUND_WRITABLE_EXEC" ] && echo "$FOUND_WRITABLE_EXEC"
+if [[ -n "$FOUND_WRITABLE_EXEC" ]]; then echo "$FOUND_WRITABLE_EXEC"; fi
 
 echo "Checking for writable library files"
 FOUND_WRITABLE_LIB=$(find /lib /lib64 /usr/lib \
     -xdev -type f -perm /022 \
     -exec stat -c "%n %U:%G %a" {} \; 2>/dev/null) || true
 FOUND_WRITABLE_LIB=$(printf '%s\n' "$FOUND_WRITABLE_LIB" | filter_known_findings)
-[ -n "$FOUND_WRITABLE_LIB" ] && echo "$FOUND_WRITABLE_LIB"
+if [[ -n "$FOUND_WRITABLE_LIB" ]]; then echo "$FOUND_WRITABLE_LIB"; fi
 
 echo "Checking for overly permissive log files"
 FOUND_PERMISSIVE_LOG=$(find /var/log -xdev -type f -perm /0137 \
@@ -452,7 +477,7 @@ FOUND_PERMISSIVE_LOG=$(find /var/log -xdev -type f -perm /0137 \
     ! -name 'lastlog' \
     -exec stat -c "%n %U:%G %a" {} \; 2>/dev/null) || true
 FOUND_PERMISSIVE_LOG=$(printf '%s\n' "$FOUND_PERMISSIVE_LOG" | filter_known_findings)
-[ -n "$FOUND_PERMISSIVE_LOG" ] && echo "$FOUND_PERMISSIVE_LOG"
+if [[ -n "$FOUND_PERMISSIVE_LOG" ]]; then echo "$FOUND_PERMISSIVE_LOG"; fi
 
 echo "Checking SSH configuration"
 if command -v sshd >/dev/null 2>&1; then
@@ -557,3 +582,7 @@ print_finding_block "Writable Apache configuration files"               "${FOUND
 print_finding_block "World-writable Apache web content"                 "${FOUND_WEB_WRITABLE:-}" "$RED"
 print_finding_block "Writable MySQL/MariaDB configuration files"        "${FOUND_MYSQL_PERMS:-}" "$RED"
 echo "$BAR"
+if (( PERMISSION_FAILURES > 0 )); then
+    echo "Completed with $PERMISSION_FAILURES permission warnings/errors. Review $ERRLOG" >&2
+    exit 1
+fi
