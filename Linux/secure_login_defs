@@ -174,7 +174,7 @@ HOME_MODE	0750
 #	PASS_WARN_AGE	Number of days warning given before a password expires.
 #
 # HARDENED: 60 days max (force change every 2 months for maximum security)
-PASS_MAX_DAYS	60
+PASS_MAX_DAYS	90
 # HARDENED: 7 days min (prevent users from circumventing password history)
 PASS_MIN_DAYS   7
 # HARDENED: 14 days warning (adequate notice before expiration)
