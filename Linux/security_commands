@@ -22,3 +22,16 @@ sudo grep -RnEi 'Pre-Invoke|Post-Invoke' /etc/apt/apt.conf.d/
 sudo find /var/log -type f -perm -0004 -ls
 sudo aa-status
 sudo auditctl -l
+
+
+sudo find / -xdev -type f -perm -0002 -ls 2>/dev/null
+sudo find / -xdev -type d -perm -0002 ! -perm -1000 -ls 2>/dev/null
+sudo find /usr/bin /usr/sbin /usr/local/bin /usr/local/sbin -type f -perm -0020 -ls
+sudo find /usr/bin /usr/sbin /usr/local/bin /usr/local/sbin -type f ! -user root -ls
+sudo find /etc -type f ! -user root -ls
+sudo find /home -maxdepth 1 -type d -perm -0002 -ls
+sudo stat -c '%a %U:%G %n' /etc/{passwd,shadow,group,gshadow,sudoers,crontab,fstab}
+sudo ls -l /etc/{passwd-,shadow-,group-,gshadow-}
+sudo visudo -c
+sudo dpkg-statoverride --list
+sudo dpkg-divert --list
