@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Miscellaneous hardening: NFS, TCP wrappers, PATH,
-# screen locking, sudo developer mode and persistent journald
+# screen locking, sudo developer mode, persistent journald and core dump limits
 
 set -euo pipefail
 
@@ -312,6 +312,24 @@ if command -v journalctl >/dev/null && [[ -d /run/systemd/system ]]; then
     ls -ld /var/log/journal 2>/dev/null || true
 else
     echo 'Systemd journal unavailable; skipping.'
+fi
+
+# ==================================================
+# DISABLE CORE DUMPS
+# ==================================================
+
+echo 'Disabling core dumps...'
+
+if [[ -f /etc/security/limits.conf ]]; then
+    cp -a /etc/security/limits.conf "$backup/limits.conf"
+    sed -i -E '/^[[:space:]]*\*[[:space:]]+hard[[:space:]]+core[[:space:]]+/d' /etc/security/limits.conf
+    printf '\n* hard core 0\n' >> /etc/security/limits.conf
+    chown root:root /etc/security/limits.conf
+    chmod 644 /etc/security/limits.conf
+    grep -nE '^[[:space:]]*\*[[:space:]]+hard[[:space:]]+core' /etc/security/limits.conf
+    echo 'Log out and back in to apply the PAM session limit.'
+else
+    echo 'No /etc/security/limits.conf; skipping core dump restriction.'
 fi
 
 # ==================================================
