@@ -110,6 +110,17 @@ sudo stat -c '%a %U:%G %n' /etc/{passwd,shadow,group,gshadow,sudoers,crontab,fst
 sudo ls -l /etc/{passwd-,shadow-,group-,gshadow-}
 sudo ls -l /etc/security/opasswd
 
+sudo find / -xdev -type f -perm /6000 -ls 2>/dev/null
+sudo getcap -r / 2>/dev/null
+sudo getfacl -R -s -p /etc /usr/bin /usr/sbin /usr/local /opt /home /root 2>/dev/null
+sudo lsattr -R /etc /usr/local /opt /home /root 2>/dev/null | awk '$1 ~ /[ia]/'
+sudo find / -xdev -type f -perm -0002 -ls 2>/dev/null
+sudo find / -xdev -type d -perm -0002 ! -perm -1000 -ls 2>/dev/null
+sudo find / -xdev \( -nouser -o -nogroup \) -ls 2>/dev/null
+sudo dpkg-statoverride --list
+sudo dpkg-divert --list
+sudo dpkg -V
+
 Backdoors
 
 sudo find / -xdev -type f -perm -0002 -ls 2>/dev/null
