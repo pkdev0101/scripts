@@ -1,5 +1,6 @@
 #!/bin/bash
 
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 umask 077
 
 # Simple Linux permissions hardening script
@@ -18,9 +19,7 @@ fi
 
 ERRLOG=$(mktemp /tmp/perms-sh-errors-XXXXXXXX.log) || exit 1
 
-# On any error, log it and open an interactive shell in this window
-# instead of letting the script exit - which would otherwise close the
-# terminal outright when it was launched via a GUI "run in terminal" action.
+# On unexpected errors, log the failure and exit.
 drop_to_shell() {
     local msg="$1"
     printf '%s | %s\n' "$(date '+%F %T')" "$msg" >> "$ERRLOG"
@@ -61,6 +60,10 @@ permission_warning() {
 
 secure_path() {
     local path="$1" owner="$2" mode="$3"
+    if [[ -L "$path" ]]; then
+        permission_warning "[WARNING] Skipping symbolic link: $path (review target manually)"
+        return 0
+    fi
     [[ -e "$path" ]] || return 0
     local user="${owner%%:*}" group="${owner#*:}" before after detail
     if ! getent passwd "$user" >/dev/null || ! getent group "$group" >/dev/null; then
@@ -72,6 +75,13 @@ secure_path() {
         return 0
     fi
     if [[ "$before" == "$owner $mode" ]]; then return 0; fi
+    # Preserve original metadata before changing any additional path.
+    if [[ -f "$path" && ! -e "$BACKUP$path" ]]; then
+        if ! cp -a --parents --no-recursive -- "$path" "$BACKUP/"; then
+            permission_warning "[ERROR] Backup failed for $path; skipping"
+            return 0
+        fi
+    fi
     if ! detail=$(chown -- "$owner" "$path" 2>&1); then
         permission_warning "[ERROR] chown $owner $path: $detail"
         return 0
@@ -113,6 +123,9 @@ for file in \
     /etc/hostname \
     /etc/issue \
     /etc/issue.net \
+    /etc/motd \
+    /etc/hosts.allow \
+    /etc/hosts.deny \
     /etc/fstab \
     /etc/login.defs \
     /etc/security/limits.conf \
@@ -149,8 +162,8 @@ secure_path /etc/gshadow root:shadow 640
 echo "Securing backup account files"
 secure_path /etc/passwd- root:root 600
 secure_path /etc/group- root:root 600
-secure_path /etc/shadow- root:shadow 640
-secure_path /etc/gshadow- root:shadow 640
+secure_path /etc/shadow- root:shadow 600
+secure_path /etc/gshadow- root:shadow 600
 
 echo "Changing GRUB permissions"
 secure_path /boot/grub/grub.cfg root:root 600
@@ -159,8 +172,8 @@ secure_path /etc/default/grub root:root 644
 echo "Changing sysctl permissions"
 secure_path /etc/sysctl.conf root:root 644
 
-echo "Removing other-write permission from /usr"
-chmod o-w /usr
+echo "Removing group/other-write permission from /usr"
+chmod go-w /usr
 
 echo "Securing root home directory"
 secure_path /root root:root 700
@@ -218,7 +231,8 @@ if [[ -d /etc/samba ]]; then
         while IFS= read -r -d '' f; do
             case "$f" in
                 *.key) secure_path "$f" root:root 600 ;;
-                *.crt|*.pem) secure_path "$f" root:root 644 ;;
+                *.crt) secure_path "$f" root:root 644 ;;
+                *.pem) echo "Review PEM contents/permissions: $f" ;;
                 *) chmod go-w "$f" 2>/dev/null || true ;;
             esac
         done < <(find /etc/samba/tls -xdev -maxdepth 1 -type f -print0 2>/dev/null)
@@ -265,8 +279,8 @@ if [[ -d /etc/mysql ]]; then
     secure_path /etc/mysql root:root 755
 
     while IFS= read -r -d '' f; do
-        chown root:root "$f"
-        chmod 644 "$f"
+        # Do not grant read access to potentially secret-bearing configuration.
+        chmod go-w "$f"
     done < <(find /etc/mysql -xdev -type f \( -name '*.cnf' -o -name '*.conf' \) -print0 2>/dev/null)
 
     if [[ -f /etc/mysql/debian.cnf ]]; then
@@ -327,14 +341,19 @@ if [[ -d /etc/cron.d ]]; then
     done < <(find /etc/cron.d -maxdepth 1 -type f -print0 2>/dev/null)
 fi
 
-secure_path /etc/crontab root:root 644
+secure_path /etc/crontab root:root 600
 secure_path /etc/anacrontab root:root 600
 
 for directory in /etc/cron.hourly /etc/cron.daily /etc/cron.weekly /etc/cron.monthly; do
     if [[ -d "$directory" ]]; then
-        secure_path "$directory" root:root 755
+        secure_path "$directory" root:root 700
         while IFS= read -r -d '' f; do
-            secure_path "$f" root:root 755
+            # Preserve whether a periodic job is executable; never enable a disabled job.
+            if [[ -x "$f" ]]; then
+                secure_path "$f" root:root 700
+            else
+                secure_path "$f" root:root 600
+            fi
         done < <(find "$directory" -maxdepth 1 -type f -print0 2>/dev/null)
     fi
 done
@@ -345,6 +364,9 @@ for file in \
     /etc/hostname \
     /etc/issue \
     /etc/issue.net \
+    /etc/motd \
+    /etc/hosts.allow \
+    /etc/hosts.deny \
     /etc/fstab \
     /etc/login.defs \
     /etc/security/limits.conf \
@@ -362,6 +384,15 @@ done
 echo "Securing restricted configuration files"
 secure_path /etc/security/access.conf root:root 600
 
+# Existing allow/deny lists are preserved. Creating an empty allow list
+# can block authorized users, so require explicit opt-in.
+if [[ ${RESTRICT_SCHEDULERS:-0} == 1 ]]; then
+    for file in /etc/cron.allow /etc/at.allow; do
+        if [[ ! -e "$file" && ! -L "$file" ]]; then
+            (set -o noclobber; printf 'root\n' > "$file") || permission_warning "Could not create $file"
+        fi
+    done
+fi
 for file in /etc/cron.allow /etc/cron.deny /etc/at.allow /etc/at.deny; do
     secure_path "$file" root:root 600
 done
@@ -519,6 +550,15 @@ FOUND_MYSQL_PERMS=""
 if [[ -d /etc/mysql ]]; then
     FOUND_MYSQL_PERMS=$(find /etc/mysql -xdev -type f -perm /022 \
         -exec stat -c "%n %U:%G %a" {} \; 2>/dev/null) || true
+fi
+
+echo "Checking file capabilities (review only)"
+if command -v getcap >/dev/null 2>&1; then
+    getcap -r /usr /opt /home /root 2>/dev/null || true
+fi
+echo "Checking extended ACLs (review only)"
+if command -v getfacl >/dev/null 2>&1; then
+    getfacl -R -s -p -P /etc /usr/bin /usr/sbin /usr/local /opt /root 2>/dev/null || true
 fi
 
 echo "Done."
