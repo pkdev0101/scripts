@@ -1,0 +1,24 @@
+sudo dpkg -V
+sudo pwck -r
+sudo grpck -r
+sudo passwd -Sa
+getent group sudo
+awk -F: '$3 == 0' /etc/passwd
+sudo ss -lntup
+sudo ufw status verbose
+sudo find / -xdev -type f -perm /6000 -ls
+sudo getcap -r /usr /opt 2>/dev/null
+sudo find /etc -type f -perm -0002 -ls
+sudo find / -xdev \( -nouser -o -nogroup \) -ls
+sudo cat /etc/ld.so.preload 2>/dev/null
+systemctl list-timers --all
+systemctl list-unit-files --state=enabled
+sudo ls -laR /var/spool/cron/
+sudo ls -la /usr/local/bin/
+sudo ls -la /usr/local/sbin/
+sudo grep -RnE 'NOPASSWD|!authenticate' /etc/sudoers*
+sudo grep -RnE 'nullok|pam_exec.so' /etc/pam.d/
+sudo grep -RnEi 'Pre-Invoke|Post-Invoke' /etc/apt/apt.conf.d/
+sudo find /var/log -type f -perm -0004 -ls
+sudo aa-status
+sudo auditctl -l
