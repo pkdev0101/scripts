@@ -1,37 +1,96 @@
-sudo dpkg -V
+User Audit
+
+cat /etc/passwd
+cat /etc/group
 sudo pwck -r
 sudo grpck -r
 sudo passwd -Sa
+sudo passwd -S root
 getent group sudo
+getent group adm
+getent group root
+getent group disk
+getent group shadow
+getent group docker
+getent group lxd
+getent group wheel
 awk -F: '$3 == 0' /etc/passwd
-sudo ss -lntup
-sudo ufw status verbose
-sudo find / -xdev -type f -perm /6000 -ls
-sudo getcap -r /usr /opt 2>/dev/null
-sudo find /etc -type f -perm -0002 -ls
-sudo find / -xdev \( -nouser -o -nogroup \) -ls
-sudo cat /etc/ld.so.preload 2>/dev/null
-systemctl list-timers --all
-systemctl list-unit-files --state=enabled
-sudo ls -laR /var/spool/cron/
-sudo ls -la /usr/local/bin/
-sudo ls -la /usr/local/sbin/
-sudo grep -RnE 'NOPASSWD|!authenticate' /etc/sudoers*
-sudo grep -RnE 'nullok|pam_exec.so' /etc/pam.d/
-sudo grep -RnEi 'Pre-Invoke|Post-Invoke' /etc/apt/apt.conf.d/
-sudo find /var/log -type f -perm -0004 -ls
-sudo aa-status
-sudo auditctl -l
+awk -F: '$3 >= 1000 && $3 < 65534' /etc/passwd
+awk -F: '$3 !~ /^[0-9]+$/ || $4 !~ /^[0-9]+$/' /etc/passwd
+cut -d: -f3 /etc/passwd | sort | uniq -d
+cut -d: -f3 /etc/group | sort | uniq -d
+sudo awk -F: '$2 == "" {print $1}' /etc/shadow
+grep -E '/(bash|sh|dash|zsh|fish)$' /etc/passwd
+sudo ls -ld /home/* /root
+last -n 30
+sudo lastb -n 30
+lastlog
+who
 
 
-sudo find / -xdev -type f -perm -0002 -ls 2>/dev/null
-sudo find / -xdev -type d -perm -0002 ! -perm -1000 -ls 2>/dev/null
-sudo find /usr/bin /usr/sbin /usr/local/bin /usr/local/sbin -type f -perm -0020 -ls
-sudo find /usr/bin /usr/sbin /usr/local/bin /usr/local/sbin -type f ! -user root -ls
-sudo find /etc -type f ! -user root -ls
-sudo find /home -maxdepth 1 -type d -perm -0002 -ls
-sudo stat -c '%a %U:%G %n' /etc/{passwd,shadow,group,gshadow,sudoers,crontab,fstab}
-sudo ls -l /etc/{passwd-,shadow-,group-,gshadow-}
+Password Audit
+
+sudo grep -Ev '^\s*#|^\s*$' /etc/login.defs
+sudo cat /etc/security/pwquality.conf
+sudo cat /etc/security/faillock.conf
+sudo cat /etc/security/pwhistory.conf
+sudo cat /etc/default/useradd
+sudo grep -RHnEv '^\s*#|^\s*$' /etc/security/pwquality.conf.d/ 2>/dev/null
+sudo awk -F: '{split($2,a,"$"); print $1,a[2]}' /etc/shadow
+awk -F: '$3 >= 1000 && $3 < 65534 {print $1}' /etc/passwd | while read -r user; do echo "===== $user ====="; sudo chage -l "$user"; done
+
+PAM
+
+sudo cat /etc/pam.d/common-auth
+sudo cat /etc/pam.d/common-account
+sudo cat /etc/pam.d/common-password
+sudo cat /etc/pam.d/common-session
+sudo grep -RnE 'nullok|pam_exec.so|pam_permit.so|pam_rootok.so' /etc/pam.d/
+sudo grep -RnE 'pam_faillock|pam_pwquality|pam_pwhistory|pam_cracklib|pam_tally2|remember=' /etc/pam.d/
+
+
+
+Sudoers
+sudo cat /etc/sudoers
+sudo ls -la /etc/sudoers.d/
 sudo visudo -c
+sudo grep -RnE 'NOPASSWD|!authenticate|SETENV' /etc/sudoers /etc/sudoers.d/
+sudo stat -c '%a %U:%G %n' /etc/sudoers
+sudo ls -laR /etc/polkit-1/
+sudo ls -la /usr/share/polkit-1/rules.d/
+sudo grep -RnE 'Result.YES|ResultAny=yes|ResultInactive=yes|ResultActive=yes|addAdminRule' /etc/polkit-1/ /usr/share/polkit-1/rules.d/ 2>/dev/null
+
+
+
+Packages
+
+sudo dpkg -V
+sudo dpkg -V | grep -vE '^[^ ]+[[:space:]]+c[[:space:]]'
+sudo dpkg -V debsums dpkg apt
 sudo dpkg-statoverride --list
 sudo dpkg-divert --list
+sudo ls -l /etc/cron.{daily,weekly,monthly}/debsums
+sudo ls -la /usr/local/bin/
+sudo ls -la /usr/local/sbin/
+sudo find /usr/local/lib -type f -ls
+sudo find /opt -type f -executable -ls
+sudo find /usr/bin /usr/sbin -type f -mtime -7 -ls
+echo "$PATH"
+type -a sudo passwd apt dpkg systemctl
+
+
+dpkg -l | grep -Ei '^ii.*(hydra|netcat|ncat|nmap|john|hashcat|nikto|aircrack|sqlmap|metasploit|wireshark|ettercap|masscan|medusa|ophcrack|socat|telnet|tcpdump|kismet|dsniff)'
+dpkg -l | grep -Ei '^ii.*(game|steam|minecraft|wesnoth|supertux|manaplus|doom|ninvaders|aisleriot|mahjong|solitaire|minetest|openarena)'
+dpkg -l | grep -Ei '^ii.*(teamviewer|anydesk|vnc|xrdp|webmin|cockpit|puppet|salt-minion|chef|ansible|rustdesk)'
+dpkg -l | grep -Ei '^ii.*(telnetd|rsh-server|rlogin|rexec|tftpd|xinetd|inetd)'
+flatpak list --app
+sudo flatpak list --system --app
+snap list
+sudo find /var/lib/flatpak /home /root -type d -path '*/flatpak/app' -print 2>/dev/null
+python3 -m pip list
+npm list -g --depth=0
+
+
+Media Files
+
+sudo find /home /root /opt /srv /tmp /var/tmp -type f \( -iname '*.mp3' -o -iname '*.mp4' -o -iname '*.wav' -o -iname '*.avi' -o -iname '*.mkv' -o -iname '*.flac' -o -iname '*.mov' -o -iname '*.ogg' -o -iname '*.wmv' -o -iname '*.wma' -o -iname '*.m4a' -o -iname '*.aac' -o -iname '*.webm' -o -iname '*.mpeg' -o -iname '*.mpg' -o -iname '*.flv' -o -iname '*.m4v' -o -iname '*.torrent' -o -iname '*.rom' \) -printf '%u | %s bytes | %p\n' 2>/dev/null
