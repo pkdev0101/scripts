@@ -94,3 +94,136 @@ npm list -g --depth=0
 Media Files
 
 sudo find /home /root /opt /srv /tmp /var/tmp -type f \( -iname '*.mp3' -o -iname '*.mp4' -o -iname '*.wav' -o -iname '*.avi' -o -iname '*.mkv' -o -iname '*.flac' -o -iname '*.mov' -o -iname '*.ogg' -o -iname '*.wmv' -o -iname '*.wma' -o -iname '*.m4a' -o -iname '*.aac' -o -iname '*.webm' -o -iname '*.mpeg' -o -iname '*.mpg' -o -iname '*.flv' -o -iname '*.m4v' -o -iname '*.torrent' -o -iname '*.rom' \) -printf '%u | %s bytes | %p\n' 2>/dev/null
+
+
+Insecure File Permissions
+
+sudo find / -xdev -type f -perm -0002 -ls 2>/dev/null
+sudo find / -xdev -type d -perm -0002 ! -perm -1000 -ls 2>/dev/null
+sudo find /usr/bin /usr/sbin /usr/local/bin /usr/local/sbin -type f -perm -0020 -ls
+sudo find /usr/bin /usr/sbin /usr/local/bin /usr/local/sbin -type f ! -user root -ls
+sudo find /etc -type f ! -user root -ls
+sudo find /etc -type f -perm -0002 -ls
+sudo find /home -maxdepth 1 -type d -perm -0002 -ls
+sudo find / -xdev \( -nouser -o -nogroup \) -ls 2>/dev/null
+sudo stat -c '%a %U:%G %n' /etc/{passwd,shadow,group,gshadow,sudoers,crontab,fstab}
+sudo ls -l /etc/{passwd-,shadow-,group-,gshadow-}
+sudo ls -l /etc/security/opasswd
+
+Backdoors
+
+sudo find / -xdev -type f -perm -0002 -ls 2>/dev/null
+sudo find / -xdev -type d -perm -0002 ! -perm -1000 -ls 2>/dev/null
+sudo find /usr/bin /usr/sbin /usr/local/bin /usr/local/sbin -type f -perm -0020 -ls
+sudo find /usr/bin /usr/sbin /usr/local/bin /usr/local/sbin -type f ! -user root -ls
+sudo find /etc -type f ! -user root -ls
+sudo find /etc -type f -perm -0002 -ls
+sudo find /home -maxdepth 1 -type d -perm -0002 -ls
+sudo find / -xdev \( -nouser -o -nogroup \) -ls 2>/dev/null
+sudo stat -c '%a %U:%G %n' /etc/{passwd,shadow,group,gshadow,sudoers,crontab,fstab}
+sudo ls -l /etc/{passwd-,shadow-,group-,gshadow-}
+sudo ls -l /etc/security/opasswd
+
+
+Systemd
+
+systemctl list-timers --all
+systemctl list-unit-files --type=timer
+systemctl list-unit-files --state=enabled
+systemctl list-units --type=service --state=running
+systemctl list-unit-files --type=socket
+systemctl --failed
+systemd-delta
+sudo ls -laR /etc/systemd/system/
+sudo find /etc/systemd/system /usr/local/lib/systemd -type f -ls 2>/dev/null
+sudo grep -RnE 'ExecStart|ExecStartPre|ExecStartPost|ExecStop' /etc/systemd/system/
+sudo ls -la /var/lib/systemd/linger/ 2>/dev/null
+
+
+
+Rootkits
+
+sudo cat /etc/ld.so.preload 2>/dev/null
+sudo cat /etc/ld.so.conf
+sudo ls -la /etc/ld.so.conf.d/
+sudo find /tmp /var/tmp /dev/shm -type f \( -name '.*' -o -perm /111 \) -ls
+sudo lsof +L1
+sudo ls -l /proc/[0-9]*/exe 2>/dev/null | grep '(deleted)'
+lsmod
+sudo ls -la /etc/modprobe.d/
+sudo ls -la /etc/modules-load.d/
+
+
+Processes and connections
+
+ps auxf
+ps -eo user,pid,ppid,stat,comm --sort=user
+pstree -ap
+sudo ss -lntup
+sudo ss -antup
+sudo lsof -i -P -n
+ip -brief address
+ip route
+ip neigh
+
+APT repository security
+
+cat /etc/apt/sources.list
+sudo ls -la /etc/apt/sources.list.d/
+sudo grep -RHnEv '^\s*#|^\s*$' /etc/apt/sources.list.d/
+apt-cache policy
+apt-mark showhold
+apt list --upgradable
+sudo apt-config dump | grep -Ei 'AllowUnauthenticated|AllowInsecure|Check-Valid-Until|Verify-Peer|Verify-Host|Proxy'
+sudo grep -RnEi 'Pre-Invoke|Post-Invoke|Pre-Install-Pkgs' /etc/apt/apt.conf.d/
+sudo ls -la /etc/apt/trusted.gpg.d/
+sudo ls -la /etc/apt/keyrings/
+sudo ls -la /usr/share/keyrings/
+
+
+Logging 
+
+systemctl is-enabled rsyslog
+systemctl is-active rsyslog
+systemctl is-active systemd-journald
+sudo find /var/log -type f -perm -0004 -ls
+sudo stat -c '%a %U:%G %n' /var/log/{auth.log,syslog,kern.log,debug,messages,daemon.log}
+sudo cat /etc/rsyslog.conf
+sudo ls -la /etc/rsyslog.d/
+sudo cat /etc/systemd/journald.conf
+sudo cat /etc/logrotate.conf
+sudo ls -la /etc/logrotate.d/
+sudo journalctl -p err -n 100 --no-pager
+
+
+Apparmor, AuditD
+
+systemctl is-enabled auditd
+systemctl is-active auditd
+sudo auditctl -s
+sudo auditctl -l
+sudo cat /etc/audit/auditd.conf
+sudo ls -la /etc/audit/rules.d/
+sudo grep -RHnEv '^\s*#|^\s*$' /etc/audit/rules.d/
+sudo aa-status
+systemctl is-enabled apparmor
+systemctl is-active apparmor
+sudo ls -la /etc/apparmor.d/
+getenforce
+sestatus
+
+
+Hidden files
+
+sudo find /etc /opt /usr/local /srv -type f -name '.*' -ls
+sudo find /tmp /var/tmp /dev/shm -name '.*' -ls
+sudo find /etc /usr/local /opt -type f -mtime -7 -ls
+sudo find /usr/bin /usr/sbin /usr/local/bin /usr/local/sbin -type f -mtime -7 -ls
+sudo find /usr/local /etc -xtype l -ls
+
+
+Sensitive file exposure 
+
+sudo find /etc /opt /srv /home -type f \( -iname '*.env' -o -iname '*credentials*' -o -iname '*.key' -o -iname '*secret*' \) -perm -0004 -printf '%m %u:%g %p\n'
+sudo find /home /root -type f \( -name '.netrc' -o -name '.rhosts' -o -name '.shosts' -o -name 'authorized_keys' \) -printf '%m %u:%g %p\n'
+sudo find /home /root -type d -name '.ssh' -printf '%m %u:%g %p\n'
